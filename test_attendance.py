@@ -587,6 +587,56 @@ class EngineeringHardeningTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_at_risk_thresholds_and_breakdown(self):
+        cfg = attendance.ScoringConfig(
+            total_weeks=5,
+            target_scale=10.0,
+            week_weights={5: 0.0},
+            absence_warning_limit=2,
+            min_passing_percent=75.0,
+        )
+        unmarked_student = attendance.Student("30", "Blank", "User", "Female", "C1", {}, config=cfg)
+        self.assertFalse(unmarked_student.is_at_risk())
+        self.assertEqual(unmarked_student.breakdown_text(), "-")
+
+        risk_student = attendance.Student(
+            "31",
+            "Risk",
+            "User",
+            "Male",
+            "C1",
+            {"Week 1": "Present", "Week 2": "Absent", "Week 3": "Absent", "Week 4": "Late", "Week 5": "Absent"},
+            config=cfg,
+        )
+        # Week 5 is a 0x holiday so only 2 absences count (Weeks 2 & 3)
+        self.assertTrue(risk_student.is_at_risk())
+        self.assertEqual(risk_student.breakdown_text(), "1P 2A 1L")
+
+    def test_score_dialog_autocommits_dirty_status_edit_on_apply(self):
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Tkinter display unavailable: {exc}")
+
+        try:
+            cfg = attendance.ScoringConfig.default()
+            with patch.object(attendance.ScoreSettingsDialog, "wait_window", return_value=None):
+                dlg = attendance.ScoreSettingsDialog(root, cfg, current_week=1)
+                root.update_idletasks()
+                dlg.status_tree.selection_set("3")  # Late
+                dlg._on_status_select()
+                dlg.status_weight_var.set("0.5")
+                dlg.absence_warn_enabled_var.set(True)
+                dlg.absence_warn_var.set("3")
+                dlg._on_apply()
+
+            self.assertIsNotNone(dlg.result)
+            self.assertEqual(dlg.result.get_status("Late").weight, 0.5)
+            self.assertEqual(dlg.result.absence_warning_limit, 3)
+        finally:
+            root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

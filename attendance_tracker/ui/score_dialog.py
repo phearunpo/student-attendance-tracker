@@ -36,6 +36,8 @@ class ScoreSettingsDialog(tk.Toplevel):
         self.removed_origins: dict[str, Optional[str]] = {}
         self.status_renames: dict[str, str] = {}
         self.status_removed: dict[str, Optional[str]] = {}
+        self._status_editor_dirty = False
+        self._loading_status_editor = False
         self.result: Optional[ScoringConfig] = None
 
         self._build_ui()
@@ -109,6 +111,8 @@ class ScoreSettingsDialog(tk.Toplevel):
         self.status_name_var = tk.StringVar()
         self.status_weight_var = tk.StringVar(value="1.0")
         self.status_color_var = tk.StringVar(value="#2196F3")
+        for var in (self.status_name_var, self.status_weight_var, self.status_color_var):
+            var.trace_add("write", self._mark_status_editor_dirty)
 
         ttk.Label(editor, text="Name:").grid(row=0, column=0, sticky=tk.W, padx=(0, 6))
         ttk.Entry(editor, textvariable=self.status_name_var, width=20).grid(row=0, column=1, padx=(0, 12))
@@ -143,6 +147,10 @@ class ScoreSettingsDialog(tk.Toplevel):
         self.decimals_var = tk.StringVar()
         self.cap_var = tk.BooleanVar()
         self.export_format_var = tk.StringVar()
+        self.absence_warn_enabled_var = tk.BooleanVar()
+        self.absence_warn_var = tk.StringVar(value="3")
+        self.min_pct_enabled_var = tk.BooleanVar()
+        self.min_pct_var = tk.StringVar(value="80")
 
         row = 0
         ttk.Label(tab, text="Total Weeks / Sessions (1 - 52):").grid(row=row, column=0, sticky=tk.W, pady=6)
@@ -210,6 +218,33 @@ class ScoreSettingsDialog(tk.Toplevel):
             value="score",
             variable=self.export_format_var,
         ).pack(anchor=tk.W)
+        row += 1
+
+        ttk.Label(tab, text="At-Risk Warnings:").grid(row=row, column=0, sticky=tk.NW, pady=6)
+        warn_frame = ttk.Frame(tab)
+        warn_frame.grid(row=row, column=1, sticky=tk.W, pady=6)
+
+        abs_row = ttk.Frame(warn_frame)
+        abs_row.pack(anchor=tk.W, pady=2)
+        ttk.Checkbutton(
+            abs_row,
+            text="Flag when Absences >=",
+            variable=self.absence_warn_enabled_var,
+            command=self._toggle_warning_entries,
+        ).pack(side=tk.LEFT)
+        self.absence_warn_entry = ttk.Entry(abs_row, textvariable=self.absence_warn_var, width=6)
+        self.absence_warn_entry.pack(side=tk.LEFT, padx=(6, 0))
+
+        pct_row = ttk.Frame(warn_frame)
+        pct_row.pack(anchor=tk.W, pady=2)
+        ttk.Checkbutton(
+            pct_row,
+            text="Flag when Attendance % <",
+            variable=self.min_pct_enabled_var,
+            command=self._toggle_warning_entries,
+        ).pack(side=tk.LEFT)
+        self.min_pct_entry = ttk.Entry(pct_row, textvariable=self.min_pct_var, width=6)
+        self.min_pct_entry.pack(side=tk.LEFT, padx=(6, 0))
 
         for var in (self.weeks_var, self.scale_var, self.custom_max_var, self.decimals_var):
             var.trace_add("write", lambda *_args: self._refresh_preview())
@@ -271,6 +306,11 @@ class ScoreSettingsDialog(tk.Toplevel):
         self.decimals_var.set(str(cfg.decimal_places))
         self.cap_var.set(cfg.cap_at_scale)
         self.export_format_var.set(cfg.export_week_format)
+        self.absence_warn_enabled_var.set(cfg.absence_warning_limit is not None)
+        self.absence_warn_var.set(str(cfg.absence_warning_limit) if cfg.absence_warning_limit is not None else "3")
+        self.min_pct_enabled_var.set(cfg.min_passing_percent is not None)
+        self.min_pct_var.set(f"{cfg.min_passing_percent:g}" if cfg.min_passing_percent is not None else "80")
+        self._toggle_warning_entries()
         self._refresh_status_tree()
         self._refresh_week_tree()
         self._refresh_preview()
@@ -279,6 +319,14 @@ class ScoreSettingsDialog(tk.Toplevel):
         state = tk.NORMAL if self.custom_max_enabled_var.get() else tk.DISABLED
         self.custom_max_entry.configure(state=state)
         self._refresh_preview()
+
+    def _toggle_warning_entries(self):
+        self.absence_warn_entry.configure(state=tk.NORMAL if self.absence_warn_enabled_var.get() else tk.DISABLED)
+        self.min_pct_entry.configure(state=tk.NORMAL if self.min_pct_enabled_var.get() else tk.DISABLED)
+
+    def _mark_status_editor_dirty(self, *_args):
+        if not self._loading_status_editor:
+            self._status_editor_dirty = True
 
     def _refresh_status_tree(self):
         for item in self.status_tree.get_children():
@@ -309,10 +357,15 @@ class ScoreSettingsDialog(tk.Toplevel):
             return
         idx = int(sel[0])
         rule = self.working_config.statuses[idx]
-        self.status_name_var.set(rule.name)
-        self.status_weight_var.set(f"{rule.weight:g}")
-        self.status_color_var.set(rule.color)
-        self.color_preview.configure(bg=rule.color)
+        self._loading_status_editor = True
+        try:
+            self.status_name_var.set(rule.name)
+            self.status_weight_var.set(f"{rule.weight:g}")
+            self.status_color_var.set(rule.color)
+            self.color_preview.configure(bg=rule.color)
+            self._status_editor_dirty = False
+        finally:
+            self._loading_status_editor = False
 
     def _pick_color(self):
         chosen = colorchooser.askcolor(color=self.status_color_var.get(), parent=self)
@@ -342,19 +395,21 @@ class ScoreSettingsDialog(tk.Toplevel):
             color = "#607D8B"
         return StatusRule(name=name, weight=weight, color=color)
 
-    def _update_selected_status(self):
+    def _update_selected_status(self) -> bool:
         sel = self.status_tree.selection()
         if not sel:
             messagebox.showinfo("Select Status", "Select a status row first to update it.", parent=self)
-            return
+            return False
         idx = int(sel[0])
         rule = self._read_status_inputs(exclude_idx=idx)
         if rule is None:
-            return
+            return False
         self.working_config.statuses[idx] = rule
+        self._status_editor_dirty = False
         self._refresh_status_tree()
         self.status_tree.selection_set(str(idx))
         self._refresh_preview()
+        return True
 
     def _add_new_status(self):
         rule = self._read_status_inputs()
@@ -362,6 +417,7 @@ class ScoreSettingsDialog(tk.Toplevel):
             return
         self.working_config.statuses.append(rule)
         self.status_origins.append(None)
+        self._status_editor_dirty = False
         self._refresh_status_tree()
         last_id = str(len(self.working_config.statuses) - 1)
         self.status_tree.selection_set(last_id)
@@ -482,6 +538,25 @@ class ScoreSettingsDialog(tk.Toplevel):
         except ValueError:
             decimals = 2
 
+        absence_limit = None
+        if self.absence_warn_enabled_var.get():
+            try:
+                absence_limit = int(self.absence_warn_var.get().strip())
+                if absence_limit < 1:
+                    raise ValueError
+            except ValueError:
+                if strict:
+                    messagebox.showwarning("Invalid Absence Limit", "Absence warning limit must be at least 1.", parent=self)
+                return None
+
+        min_pct = None
+        if self.min_pct_enabled_var.get():
+            min_pct = safe_finite_float(self.min_pct_var.get().strip())
+            if min_pct is None or not (0 < min_pct <= 100):
+                if strict:
+                    messagebox.showwarning("Invalid Percentage", "Minimum attendance % must be between 0 and 100.", parent=self)
+                return None
+
         return ScoringConfig(
             statuses=copy.deepcopy(self.working_config.statuses),
             total_weeks=weeks,
@@ -492,6 +567,8 @@ class ScoreSettingsDialog(tk.Toplevel):
             cap_at_scale=self.cap_var.get(),
             week_weights=dict(self.working_config.week_weights),
             export_week_format=self.export_format_var.get(),
+            absence_warning_limit=absence_limit,
+            min_passing_percent=min_pct,
         )
 
     def _refresh_preview(self):
@@ -525,6 +602,9 @@ class ScoreSettingsDialog(tk.Toplevel):
         )
 
     def _on_apply(self):
+        if self._status_editor_dirty and self.status_tree.selection():
+            if not self._update_selected_status():
+                return
         candidate = self._build_candidate_config(strict=True)
         if candidate is None:
             return

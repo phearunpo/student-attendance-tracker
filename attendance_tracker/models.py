@@ -144,6 +144,43 @@ class Student:
             score = max(0.0, min(10.0, score))
         return score
 
+    def marked_weeks_count(self) -> int:
+        return sum(1 for w in range(1, self.config.total_weeks + 1) if self.is_week_marked(w))
+
+    def status_counts(self, include_holidays: bool = False) -> dict[str, int]:
+        counts = {rule.name: 0 for rule in self.config.statuses}
+        counts["Unmarked"] = 0
+        for wk in range(1, self.config.total_weeks + 1):
+            if not include_holidays and abs(self.config.week_weight(wk)) <= 1e-9:
+                continue
+            status_name, _, marked = self.config.resolve_cell(self.weeks.get(f"Week {wk}", ""))
+            if not marked:
+                counts["Unmarked"] += 1
+            elif status_name in counts:
+                counts[status_name] += 1
+        return counts
+
+    def breakdown_text(self) -> str:
+        counts = self.status_counts()
+        codes = self.config.short_codes_map()
+        parts = [f"{counts[rule.name]}{codes[rule.name]}" for rule in self.config.statuses if counts.get(rule.name, 0) > 0]
+        return " ".join(parts) if parts else "-"
+
+    def is_at_risk(self) -> bool:
+        if self.config.absence_warning_limit is not None:
+            counts = self.status_counts(include_holidays=False)
+            abs_rule = self.config.get_status("Absent")
+            abs_name = abs_rule.name if abs_rule is not None else self.config.default_unmarked_status
+            if counts.get(abs_name, 0) >= self.config.absence_warning_limit:
+                return True
+        if self.config.min_passing_percent is not None and self.marked_weeks_count() > 0:
+            max_possible = self.max_possible_score
+            if max_possible > 0:
+                pct = (self.total_score / max_possible) * 100.0
+                if pct < self.config.min_passing_percent:
+                    return True
+        return False
+
     def _serialize_week_cell(self, week_num: int) -> str:
         raw = self.weeks.get(f"Week {week_num}", "")
         status_name, weight, marked = self.config.resolve_cell(raw)

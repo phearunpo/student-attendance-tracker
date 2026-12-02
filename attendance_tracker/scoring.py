@@ -117,6 +117,8 @@ class ScoringConfig:
     cap_at_scale: bool = False
     week_weights: dict[int, float] = field(default_factory=dict)
     export_week_format: str = "status"
+    absence_warning_limit: Optional[int] = None
+    min_passing_percent: Optional[float] = None
 
     def __post_init__(self):
         self.normalize()
@@ -179,6 +181,17 @@ class ScoringConfig:
         if self.export_week_format not in ("status", "score"):
             self.export_week_format = "status"
 
+        if self.absence_warning_limit is not None:
+            try:
+                limit = int(self.absence_warning_limit)
+                self.absence_warning_limit = limit if limit >= 1 else None
+            except (TypeError, ValueError):
+                self.absence_warning_limit = None
+
+        if self.min_passing_percent is not None:
+            pct = safe_finite_float(self.min_passing_percent)
+            self.min_passing_percent = pct if pct is not None and 0 < pct <= 100 else None
+
     @classmethod
     def default(cls) -> "ScoringConfig":
         return cls()
@@ -226,6 +239,34 @@ class ScoringConfig:
             if rule.name.lower() == target:
                 return rule
         return None
+
+    def short_codes_map(self) -> dict[str, str]:
+        """Return unique 1-2 character abbreviations for each status name."""
+        preferred = {
+            "present": "P",
+            "permission": "Pm",
+            "absent": "A",
+            "late": "L",
+            "excused": "E",
+        }
+        codes: dict[str, str] = {}
+        used: set[str] = set()
+        for rule in self.statuses:
+            low = rule.name.lower()
+            candidate = preferred.get(low)
+            if not candidate or candidate in used:
+                cleaned = "".join(ch for ch in rule.name if ch.isalnum())
+                base = cleaned[:1].upper() if cleaned else "S"
+                candidate = base
+                if candidate in used and len(cleaned) >= 2:
+                    candidate = cleaned[:2].title()
+                suffix = 2
+                while candidate in used:
+                    candidate = f"{base}{suffix}"
+                    suffix += 1
+            used.add(candidate)
+            codes[rule.name] = candidate
+        return codes
 
     def resolve_cell(self, raw_val) -> tuple[Optional[str], float, bool]:
         """Resolve a stored week cell into (canonical_status_name_or_None, weight, is_marked)."""
@@ -285,6 +326,8 @@ class ScoringConfig:
             "cap_at_scale": self.cap_at_scale,
             "week_weights": {str(k): v for k, v in sorted(self.week_weights.items())},
             "export_week_format": self.export_week_format,
+            "absence_warning_limit": self.absence_warning_limit,
+            "min_passing_percent": self.min_passing_percent,
         }
 
     @classmethod
@@ -319,6 +362,8 @@ class ScoringConfig:
             cap_at_scale=data.get("cap_at_scale", False),
             week_weights=parsed_weights,
             export_week_format=data.get("export_week_format", "status"),
+            absence_warning_limit=data.get("absence_warning_limit"),
+            min_passing_percent=data.get("min_passing_percent"),
         )
 
     def _write_json_atomic(path: str, payload: dict):
