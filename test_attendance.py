@@ -404,6 +404,94 @@ class EngineeringHardeningTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(app.csv_filename, "original.csv")
 
+    def test_per_file_config_profiles_persist_independently(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg_path = os.path.join(directory, "attendance_config.json")
+            cs101 = os.path.join(directory, "cs101.csv")
+            eng202 = os.path.join(directory, "eng202.csv")
+
+            cfg_cs = attendance.ScoringConfig(total_weeks=12, target_scale=20.0)
+            cfg_eng = attendance.ScoringConfig(total_weeks=16, target_scale=100.0)
+            cfg_cs.save_for_data_file(cfg_path, cs101)
+            cfg_eng.save_for_data_file(cfg_path, eng202)
+
+            loaded_cs = attendance.ScoringConfig.load_for_data_file(cfg_path, cs101)
+            loaded_eng = attendance.ScoringConfig.load_for_data_file(cfg_path, eng202)
+            self.assertEqual(loaded_cs.total_weeks, 12)
+            self.assertEqual(loaded_cs.target_scale, 20.0)
+            self.assertEqual(loaded_eng.total_weeks, 16)
+            self.assertEqual(loaded_eng.target_scale, 100.0)
+
+    def test_export_week_format_score_round_trip(self):
+        cfg = attendance.ScoringConfig(total_weeks=4, target_scale=10.0, export_week_format="score")
+        student = attendance.Student("20", "Vanna", "Lim", "Female", "ITE-B", {}, config=cfg)
+        student.set_status("Present", week_num=1)
+        student.set_status("Late", week_num=2)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "numeric_weeks.csv")
+            attendance.save_students_to_file(path, [student], cfg)
+            with open(path, "r", encoding="utf-8-sig", newline="") as f:
+                raw_rows = list(csv.DictReader(f))
+            self.assertEqual(raw_rows[0]["Week 1"], "1")
+            self.assertEqual(raw_rows[0]["Week 2"], "0.75")
+
+            reloaded = attendance.load_students_from_csv(path, config=cfg)
+        self.assertEqual(reloaded[0].week_status_text(1), "Present")
+        self.assertEqual(reloaded[0].week_status_text(2), "Late")
+
+    def test_convert_to_csv_preserves_leading_zeros_and_sanitizes(self):
+        import openpyxl
+        import convert_to_csv
+
+        with tempfile.TemporaryDirectory() as directory:
+            xlsx_path = os.path.join(directory, "roster.xlsx")
+            csv_path = os.path.join(directory, "roster.csv")
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.append(["Student ID", "First Name", "Last Name", "Gender", "Class"])
+            ws.append(["0012", "", "+cmd|calc", "Female", "ITE-A"])
+            ws["B2"].value = "=SUM(1,2)"
+            ws["B2"].data_type = "s"
+            wb.save(xlsx_path)
+
+            convert_to_csv.convert_excel_to_csv(xlsx_path, csv_path)
+
+            with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+        self.assertEqual(rows[0]["Student ID"], "0012")
+        self.assertEqual(rows[0]["First Name"], "'=SUM(1,2)")
+        self.assertEqual(rows[0]["Last Name"], "'+cmd|calc")
+
+    def test_score_dialog_tracks_renames_and_rejects_reserved_unmarked(self):
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Tkinter display unavailable: {exc}")
+
+        try:
+            cfg = attendance.ScoringConfig.default()
+            with patch.object(attendance.ScoreSettingsDialog, "wait_window", return_value=None):
+                dlg = attendance.ScoreSettingsDialog(root, cfg, current_week=1, used_statuses={"Present"})
+                root.update_idletasks()
+                dlg.status_tree.selection_set("0")
+                dlg._on_status_select()
+
+                dlg.status_name_var.set("Unmarked")
+                with patch.object(attendance.messagebox, "showwarning") as warn_mock:
+                    dlg._update_selected_status()
+                warn_mock.assert_called_once()
+
+                dlg.status_name_var.set("Attended")
+                dlg._update_selected_status()
+                dlg._on_apply()
+
+            self.assertEqual(dlg.status_renames, {"Present": "Attended"})
+            self.assertEqual(dlg.result.statuses[0].name, "Attended")
+        finally:
+            root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

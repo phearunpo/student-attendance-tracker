@@ -32,9 +32,12 @@ from attendance_tracker import (  # noqa: E402
 def main():
     script_dir = _ROOT_DIR
     config_path = os.path.join(script_dir, CONFIG_FILENAME)
-    config = ScoringConfig.load_from_file(config_path)
     csv_filename = resolve_csv_path(script_dir)
+    config = ScoringConfig.load_for_data_file(config_path, csv_filename)
     preserved_columns: list[str] = []
+
+    root = tk.Tk()
+    root.withdraw()
 
     try:
         ensure_csv_exists(csv_filename)
@@ -44,10 +47,10 @@ def main():
     except FileNotFoundError:
         students = []
     except (OSError, ValueError, ImportError) as error:
-        messagebox.showerror("Data Error", str(error))
+        messagebox.showerror("Data Error", str(error), parent=root)
+        root.destroy()
         return
 
-    root = tk.Tk()
     AttendanceGUI(
         root,
         students,
@@ -56,6 +59,7 @@ def main():
         config_path=config_path,
         preserved_columns=preserved_columns,
     )
+    root.deiconify()
     if not students:
         messagebox.showinfo(
             "No Default Roster Found",

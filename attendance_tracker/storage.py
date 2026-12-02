@@ -276,12 +276,14 @@ def ensure_csv_exists(csv_filename: str):
             import pandas as pd
 
             df = pd.read_excel(excel_file, dtype=str, keep_default_na=False)
+            df.columns = [str(col).strip() for col in df.columns]
             missing_columns = set(REQUIRED_CSV_COLUMNS) - set(df.columns)
             if missing_columns:
                 missing = ", ".join(sorted(missing_columns))
                 raise ValueError(f"Excel file is missing required student columns: {missing}")
+            for col in df.columns:
+                df[col] = df[col].map(sanitize_spreadsheet_text)
             df.to_csv(csv_filename, index=False, encoding="utf-8-sig")
-            load_students_from_csv(csv_filename)
             return
 
     raise FileNotFoundError(

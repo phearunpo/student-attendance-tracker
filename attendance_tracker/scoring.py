@@ -321,7 +321,7 @@ class ScoringConfig:
             export_week_format=data.get("export_week_format", "status"),
         )
 
-    def save_to_file(self, path: str):
+    def _write_json_atomic(path: str, payload: dict):
         directory = os.path.dirname(os.path.abspath(path))
         os.makedirs(directory, exist_ok=True)
         temp_file = None
@@ -335,7 +335,7 @@ class ScoringConfig:
                 delete=False,
             ) as f:
                 temp_file = f.name
-                json.dump(self.to_dict(), f, indent=2)
+                json.dump(payload, f, indent=2)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(temp_file, path)
@@ -347,13 +347,52 @@ class ScoringConfig:
                 except OSError:
                     pass
 
-    @classmethod
-    def load_from_file(cls, path: str) -> "ScoringConfig":
+    def save_to_file(self, path: str):
+        ScoringConfig._write_json_atomic(path, self.to_dict())
+
+    @staticmethod
+    def _read_raw_json(path: str) -> Optional[dict]:
         if not path or not os.path.exists(path):
-            return cls.default()
+            return None
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            return cls.from_dict(data)
+            return data if isinstance(data, dict) else None
         except (OSError, ValueError, TypeError):
+            return None
+
+    @classmethod
+    def load_from_file(cls, path: str) -> "ScoringConfig":
+        data = cls._read_raw_json(path)
+        if data is None:
             return cls.default()
+        if "default" in data and isinstance(data["default"], dict):
+            return cls.from_dict(data["default"])
+        return cls.from_dict(data)
+
+    @classmethod
+    def load_for_data_file(cls, config_path: str, data_path: str) -> "ScoringConfig":
+        data = cls._read_raw_json(config_path)
+        if data is None:
+            return cls.default()
+        key = os.path.normcase(os.path.abspath(data_path))
+        profiles = data.get("profiles")
+        if isinstance(profiles, dict) and isinstance(profiles.get(key), dict):
+            return cls.from_dict(profiles[key])
+        if isinstance(data.get("default"), dict):
+            return cls.from_dict(data["default"])
+        return cls.from_dict(data)
+
+    def save_for_data_file(self, config_path: str, data_path: str):
+        existing = self._read_raw_json(config_path) or {}
+        profiles = existing.get("profiles")
+        if not isinstance(profiles, dict):
+            profiles = {}
+        key = os.path.normcase(os.path.abspath(data_path))
+        serialized = self.to_dict()
+        profiles[key] = serialized
+        payload = {
+            "default": serialized,
+            "profiles": profiles,
+        }
+        ScoringConfig._write_json_atomic(config_path, payload)

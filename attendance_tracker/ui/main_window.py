@@ -613,7 +613,7 @@ class AttendanceGUI:
         for student in self.students:
             student.set_config(self.config)
         try:
-            self.config.save_to_file(self.config_path)
+            self.config.save_for_data_file(self.config_path, self.csv_filename)
         except OSError as exc:
             messagebox.showwarning("Config Save Warning", f"Could not save config file:\n{exc}", parent=self.root)
 
@@ -647,14 +647,16 @@ class AttendanceGUI:
         )
         if not path:
             return
+        file_config = ScoringConfig.load_for_data_file(self.config_path, path)
         try:
-            students, preserved = load_students_with_meta(path, config=self.config, sync_weeks=True)
+            students, preserved = load_students_with_meta(path, config=file_config, sync_weeks=True)
             if not students:
                 raise ValueError("No valid student rows found in the selected file.")
         except (OSError, ValueError, ImportError) as exc:
             messagebox.showerror("Open Failed", str(exc), parent=self.root)
             return
 
+        self.config = file_config
         self.students = students
         self.preserved_columns = preserved
         self.csv_filename = path
