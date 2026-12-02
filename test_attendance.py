@@ -637,6 +637,69 @@ class EngineeringHardeningTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_paste_roster_parser_supports_multiple_formats_and_skips_duplicates(self):
+        raw = (
+            "Student ID,First Name,Last Name,Gender,Class\n"
+            "1001,Sokha,Mean,Female,ITE-A\n"
+            "1002\tDara Kim\n"
+            "Vanna Pich\n"
+            "1002,Duplicate,Skip\n"
+        )
+        parsed, warnings = attendance.parse_pasted_roster_lines(
+            raw, existing_ids={"1001"}, default_class="ITE-B", default_gender="Female"
+        )
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["student_id"], "1002")
+        self.assertEqual((parsed[0]["first_name"], parsed[0]["last_name"]), ("Dara", "Kim"))
+        self.assertEqual(parsed[1]["student_id"], "1003")
+        self.assertEqual((parsed[1]["first_name"], parsed[1]["last_name"]), ("Vanna", "Pich"))
+        self.assertEqual(len(warnings), 2)
+
+    def test_html_report_escapes_html_and_includes_summary(self):
+        cfg = attendance.ScoringConfig(total_weeks=4, target_scale=10.0, absence_warning_limit=2)
+        s = attendance.Student(
+            "40", "<script>alert(1)</script>", "Chan", "Female", "ITE-A",
+            {"Week 1": "Present", "Week 2": "Absent", "Week 3": "Absent"},
+            config=cfg,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            out = os.path.join(directory, "report.html")
+            attendance.save_html_report(out, [s], cfg, source_name="demo.csv")
+            with open(out, "r", encoding="utf-8") as f:
+                html_content = f.read()
+        self.assertNotIn("<script>", html_content.lower())
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_content.lower())
+        self.assertIn("At Risk", html_content)
+
+    def test_term_grid_renders_and_identifies_cells(self):
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Tkinter display unavailable: {exc}")
+
+        try:
+            cfg = attendance.ScoringConfig(total_weeks=6, target_scale=10.0)
+            students = [
+                attendance.Student("1", "Test", "Student", "Female", "A", {"Week 1": "Present", "Week 3": "Late"}, config=cfg)
+            ]
+            grid = attendance.TermGridFrame(
+                root,
+                on_set_cell_status=lambda *_args: None,
+                on_jump_to_week=lambda *_args: None,
+            )
+            grid.refresh(students, [0], cfg)
+            root.update_idletasks()
+
+            values = grid.tree.item("0", "values")
+            # id, name, class, w1..w6
+            self.assertEqual(values[0], "1")
+            self.assertEqual(values[3], "P")
+            self.assertEqual(values[4], "-")
+            self.assertEqual(values[5], "L")
+        finally:
+            root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()
