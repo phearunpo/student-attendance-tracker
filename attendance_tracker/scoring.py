@@ -20,6 +20,23 @@ if TYPE_CHECKING:
     from .models import Student
 
 
+def safe_finite_float(value, default: Optional[float] = None) -> Optional[float]:
+    """Parse value as a finite float; reject NaN, Inf, and non-numeric values."""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
+
+
+def round_score(value: float, decimals: int):
+    """Round score cleanly without -0.0 artifacts; return int when decimals == 0."""
+    rounded = round(float(value), decimals)
+    if abs(rounded) < 1e-12:
+        rounded = 0.0
+    return int(round(rounded)) if decimals == 0 else rounded
+
+
 def format_number(value: float, decimals: int = 2) -> str:
     """Format a float cleanly without trailing -0.0 artifacts."""
     rounded = round(float(value), decimals)
@@ -71,10 +88,7 @@ class StatusRule:
         name = str(data.get("name", "")).strip()
         if not name:
             return None
-        try:
-            weight = float(data.get("weight", 0.0))
-        except (TypeError, ValueError):
-            weight = 0.0
+        weight = safe_finite_float(data.get("weight", 0.0), 0.0)
         color = str(data.get("color", "#607D8B")).strip()
         if not is_valid_hex_color(color):
             color = "#607D8B"
@@ -115,12 +129,13 @@ class ScoringConfig:
             unique_statuses = []
             for rule in self.statuses:
                 key = rule.name.strip().lower()
-                if key and key not in seen:
+                weight = safe_finite_float(rule.weight)
+                if key and key not in seen and weight is not None:
                     seen.add(key)
                     unique_statuses.append(
                         StatusRule(
                             name=rule.name.strip(),
-                            weight=float(rule.weight),
+                            weight=weight,
                             color=rule.color if is_valid_hex_color(rule.color) else "#607D8B",
                         )
                     )
@@ -132,18 +147,12 @@ class ScoringConfig:
             weeks = DEFAULT_TOTAL_WEEKS
         self.total_weeks = max(MIN_WEEKS, min(MAX_WEEKS, weeks))
 
-        try:
-            scale = float(self.target_scale)
-        except (TypeError, ValueError):
-            scale = 10.0
-        self.target_scale = scale if scale > 0 else 10.0
+        scale = safe_finite_float(self.target_scale, 10.0)
+        self.target_scale = scale if scale is not None and scale > 0 else 10.0
 
         if self.custom_max_per_week is not None:
-            try:
-                custom_max = float(self.custom_max_per_week)
-                self.custom_max_per_week = custom_max if custom_max > 0 else None
-            except (TypeError, ValueError):
-                self.custom_max_per_week = None
+            custom_max = safe_finite_float(self.custom_max_per_week)
+            self.custom_max_per_week = custom_max if custom_max is not None and custom_max > 0 else None
 
         if self.calculation_mode not in CALCULATION_MODES:
             self.calculation_mode = "all_weeks"
@@ -160,11 +169,11 @@ class ScoringConfig:
         for k, v in (self.week_weights or {}).items():
             try:
                 wk = int(k)
-                wt = float(v)
-                if MIN_WEEKS <= wk <= MAX_WEEKS and wt >= 0 and not math.isclose(wt, 1.0, abs_tol=1e-9):
-                    cleaned_weights[wk] = wt
             except (TypeError, ValueError):
                 continue
+            wt = safe_finite_float(v)
+            if wt is not None and MIN_WEEKS <= wk <= MAX_WEEKS and wt >= 0 and not math.isclose(wt, 1.0, abs_tol=1e-9):
+                cleaned_weights[wk] = wt
         self.week_weights = cleaned_weights
 
         if self.export_week_format not in ("status", "score"):
@@ -236,9 +245,8 @@ class ScoringConfig:
             if aliased is not None:
                 return aliased.name, aliased.weight, True
 
-        try:
-            numeric = float(text)
-        except ValueError:
+        numeric = safe_finite_float(text)
+        if numeric is None:
             return None, 0.0, True
 
         for rule in self.statuses:
@@ -295,9 +303,12 @@ class ScoringConfig:
         if isinstance(raw_week_weights, dict):
             for k, v in raw_week_weights.items():
                 try:
-                    parsed_weights[int(k)] = float(v)
+                    wk = int(k)
                 except (TypeError, ValueError):
                     continue
+                wt = safe_finite_float(v)
+                if wt is not None:
+                    parsed_weights[wk] = wt
         return cls(
             statuses=parsed_statuses or default_status_rules(),
             total_weeks=data.get("total_weeks", DEFAULT_TOTAL_WEEKS),

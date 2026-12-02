@@ -1,3 +1,4 @@
+import math
 import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Optional
@@ -86,10 +87,12 @@ class StudentDialog(tk.Toplevel):
 
         try:
             bonus = float(self.bonus_var.get().strip() or "0")
+            if not math.isfinite(bonus):
+                raise ValueError
         except ValueError:
             messagebox.showwarning(
                 "Validation",
-                "Bonus / Adjustment must be a valid number (e.g., 0, 1.5, -0.5).",
+                "Bonus / Adjustment must be a finite number (e.g., 0, 1.5, -0.5).",
                 parent=self,
             )
             return

@@ -1,7 +1,7 @@
 from typing import Optional
 
 from .constants import WEEK_COLUMN_PATTERN
-from .scoring import ScoringConfig
+from .scoring import ScoringConfig, round_score, safe_finite_float
 
 
 class Student:
@@ -31,10 +31,7 @@ class Student:
         self.your_class = str(your_class).strip()
         self.weeks = dict(weeks_data or {})
         self.config = config if config is not None else ScoringConfig.default()
-        try:
-            self.adjustment = float(adjustment or 0.0)
-        except (TypeError, ValueError):
-            self.adjustment = 0.0
+        self.adjustment = safe_finite_float(adjustment, 0.0) or 0.0
         self.notes = str(notes or "").strip()
         self.extra_fields = dict(extra_fields or {})
         self.active_week = "Week 1"
@@ -179,6 +176,6 @@ class Student:
         for col in extra_columns or []:
             row[col] = self.extra_fields.get(col, "")
         decimals = self.config.decimal_places
-        row[self.config.total_column_header] = round(self.total_score, decimals)
-        row[self.config.scale_column_header] = round(self.scaled_score, decimals)
+        row[self.config.total_column_header] = round_score(self.total_score, decimals)
+        row[self.config.scale_column_header] = round_score(self.scaled_score, decimals)
         return row

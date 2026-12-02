@@ -6,14 +6,21 @@ from typing import Optional
 
 from ..constants import CALCULATION_MODES, MAX_WEEKS, MIN_WEEKS, get_scoring_presets
 from ..models import Student
-from ..scoring import ScoringConfig, StatusRule, format_number, is_valid_hex_color
+from ..scoring import ScoringConfig, StatusRule, format_number, is_valid_hex_color, safe_finite_float
 from .theme import center_dialog
 
 
 class ScoreSettingsDialog(tk.Toplevel):
     """Dialog for customizing status weights, score scales, weeks, and holiday multipliers."""
 
-    def __init__(self, parent: tk.Misc, config: ScoringConfig, current_week: int = 1):
+    def __init__(
+        self,
+        parent: tk.Misc,
+        config: ScoringConfig,
+        current_week: int = 1,
+        used_statuses: Optional[set[str]] = None,
+        max_marked_week: int = 0,
+    ):
         super().__init__(parent)
         self.title("Customize Score & App Flexibility")
         self.resizable(True, True)
@@ -23,6 +30,12 @@ class ScoreSettingsDialog(tk.Toplevel):
 
         self.working_config = config.copy()
         self.current_week = current_week
+        self.used_statuses = {s.strip().lower() for s in (used_statuses or set()) if s.strip()}
+        self.max_marked_week = max_marked_week
+        self.status_origins: list[Optional[str]] = [rule.name for rule in self.working_config.statuses]
+        self.removed_origins: dict[str, Optional[str]] = {}
+        self.status_renames: dict[str, str] = {}
+        self.status_removed: dict[str, Optional[str]] = {}
         self.result: Optional[ScoringConfig] = None
 
         self._build_ui()
@@ -313,14 +326,16 @@ class ScoreSettingsDialog(tk.Toplevel):
         if not name:
             messagebox.showwarning("Invalid Status", "Status name cannot be empty.", parent=self)
             return None
+        if name.lower() == "unmarked":
+            messagebox.showwarning("Reserved Name", "'Unmarked' is reserved for blank cells.", parent=self)
+            return None
         for idx, rule in enumerate(self.working_config.statuses):
             if idx != exclude_idx and rule.name.lower() == name.lower():
                 messagebox.showwarning("Duplicate Status", f"Status '{name}' already exists.", parent=self)
                 return None
-        try:
-            weight = float(self.status_weight_var.get().strip())
-        except ValueError:
-            messagebox.showwarning("Invalid Weight", "Score points must be a valid number.", parent=self)
+        weight = safe_finite_float(self.status_weight_var.get().strip())
+        if weight is None:
+            messagebox.showwarning("Invalid Weight", "Score points must be a finite number.", parent=self)
             return None
         color = self.status_color_var.get().strip()
         if not is_valid_hex_color(color):
@@ -346,6 +361,7 @@ class ScoreSettingsDialog(tk.Toplevel):
         if rule is None:
             return
         self.working_config.statuses.append(rule)
+        self.status_origins.append(None)
         self._refresh_status_tree()
         last_id = str(len(self.working_config.statuses) - 1)
         self.status_tree.selection_set(last_id)
@@ -359,7 +375,22 @@ class ScoreSettingsDialog(tk.Toplevel):
             messagebox.showwarning("Cannot Remove", "At least 2 attendance statuses are required.", parent=self)
             return
         idx = int(sel[0])
+        origin = self.status_origins[idx]
+        if origin and origin.lower() in self.used_statuses:
+            clear_records = messagebox.askyesno(
+                "Status In Use",
+                f"'{origin}' is currently used by existing student records.\n"
+                "Removing it will clear those cells back to Unmarked.\n\nRemove anyway?",
+                parent=self,
+            )
+            if not clear_records:
+                return
+            self.removed_origins[origin] = None
+        elif origin:
+            self.removed_origins[origin] = None
+
         del self.working_config.statuses[idx]
+        del self.status_origins[idx]
         self._refresh_status_tree()
         self._refresh_preview()
 
@@ -373,6 +404,10 @@ class ScoreSettingsDialog(tk.Toplevel):
             return
         statuses = self.working_config.statuses
         statuses[idx], statuses[new_idx] = statuses[new_idx], statuses[idx]
+        self.status_origins[idx], self.status_origins[new_idx] = (
+            self.status_origins[new_idx],
+            self.status_origins[idx],
+        )
         self._refresh_status_tree()
         self.status_tree.selection_set(str(new_idx))
 
@@ -391,12 +426,9 @@ class ScoreSettingsDialog(tk.Toplevel):
         self._refresh_preview()
 
     def _set_custom_week_weight(self):
-        try:
-            weight = float(self.custom_wk_weight_var.get().strip())
-            if weight < 0:
-                raise ValueError
-        except ValueError:
-            messagebox.showwarning("Invalid Weight", "Week weight must be 0 or a positive number.", parent=self)
+        weight = safe_finite_float(self.custom_wk_weight_var.get().strip())
+        if weight is None or weight < 0:
+            messagebox.showwarning("Invalid Weight", "Week weight must be 0 or a finite positive number.", parent=self)
             return
         self._set_selected_week_weights(weight)
 
@@ -409,13 +441,16 @@ class ScoreSettingsDialog(tk.Toplevel):
         preset_data = get_scoring_presets().get(self.preset_var.get())
         if not preset_data:
             return
+        old_origins = dict(zip([r.name.lower() for r in self.working_config.statuses], self.status_origins))
         merged = self.working_config.to_dict()
         merged.update(preset_data)
         self.working_config = ScoringConfig.from_dict(merged)
+        self.status_origins = [old_origins.get(r.name.lower()) for r in self.working_config.statuses]
         self._load_values_into_ui()
 
     def _reset_defaults(self):
         self.working_config = ScoringConfig.default()
+        self.status_origins = [None] * len(self.working_config.statuses)
         self._load_values_into_ui()
 
     def _build_candidate_config(self, strict: bool = False) -> Optional[ScoringConfig]:
@@ -428,24 +463,18 @@ class ScoreSettingsDialog(tk.Toplevel):
                 messagebox.showwarning("Invalid Weeks", f"Total weeks must be between {MIN_WEEKS} and {MAX_WEEKS}.", parent=self)
             return None
 
-        try:
-            scale = float(self.scale_var.get().strip())
-            if scale <= 0:
-                raise ValueError
-        except ValueError:
+        scale = safe_finite_float(self.scale_var.get().strip())
+        if scale is None or scale <= 0:
             if strict:
-                messagebox.showwarning("Invalid Scale", "Target score scale must be greater than 0.", parent=self)
+                messagebox.showwarning("Invalid Scale", "Target score scale must be a finite number greater than 0.", parent=self)
             return None
 
         custom_max = None
         if self.custom_max_enabled_var.get():
-            try:
-                custom_max = float(self.custom_max_var.get().strip())
-                if custom_max <= 0:
-                    raise ValueError
-            except ValueError:
+            custom_max = safe_finite_float(self.custom_max_var.get().strip())
+            if custom_max is None or custom_max <= 0:
                 if strict:
-                    messagebox.showwarning("Invalid Max Points", "Custom max points per week must be greater than 0.", parent=self)
+                    messagebox.showwarning("Invalid Max Points", "Custom max points per week must be a finite number greater than 0.", parent=self)
                 return None
 
         try:
@@ -485,9 +514,11 @@ class ScoreSettingsDialog(tk.Toplevel):
         sample.set_active_week(min(self.current_week, candidate.total_weeks))
 
         dec = candidate.decimal_places
+        modified_weeks = [wk for wk in candidate.week_weights if 1 <= wk <= candidate.total_weeks]
+        wk_note = f" | Custom week weights: {len(modified_weeks)}" if modified_weeks else ""
         self.preview_var.set(
             f"Mode: {CALCULATION_MODES[candidate.calculation_mode]} | "
-            f"Max/Week: {candidate.max_points_per_week:g} | "
+            f"Max/Week: {candidate.max_points_per_week:g}{wk_note} | "
             f"Example ({sample_weeks - 1} {sample_rule.name} + 1 {second_rule.name}): "
             f"{format_number(sample.total_score, dec)} / {sample.max_possible_score:g} "
             f"-> {format_number(sample.scaled_score, dec)} / {candidate.target_scale:g}"
@@ -497,5 +528,29 @@ class ScoreSettingsDialog(tk.Toplevel):
         candidate = self._build_candidate_config(strict=True)
         if candidate is None:
             return
+        if self.max_marked_week > candidate.total_weeks:
+            proceed = messagebox.askyesno(
+                "Recorded Weeks Excluded",
+                f"Attendance data exists up to Week {self.max_marked_week}.\n"
+                f"Lowering Total Weeks to {candidate.total_weeks} will exclude Weeks "
+                f"{candidate.total_weeks + 1}–{self.max_marked_week} from scores and omit them when saving.\n\n"
+                "Continue?",
+                parent=self,
+            )
+            if not proceed:
+                return
+
+        renames: dict[str, str] = {}
+        active_names_lower = {rule.name.lower() for rule in candidate.statuses}
+        for origin, rule in zip(self.status_origins, candidate.statuses):
+            if origin and origin != rule.name:
+                renames[origin] = rule.name
+        removed = {
+            origin: repl
+            for origin, repl in self.removed_origins.items()
+            if origin.lower() not in active_names_lower and origin not in renames
+        }
+        self.status_renames = renames
+        self.status_removed = removed
         self.result = candidate
         self.destroy()

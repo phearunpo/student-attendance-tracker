@@ -21,7 +21,10 @@ from attendance_tracker import (  # noqa: E402
     get_scoring_presets,
     load_students_from_csv,
     load_students_with_meta,
+    migrate_student_statuses,
     resolve_csv_path,
+    safe_finite_float,
+    sanitize_spreadsheet_text,
     save_students_to_file,
 )
 

@@ -9,13 +9,15 @@ from .constants import (
     get_scoring_presets,
 )
 from .models import Student
-from .scoring import ScoringConfig, StatusRule, format_number, pastel_tint
+from .scoring import ScoringConfig, StatusRule, format_number, pastel_tint, safe_finite_float
 from .storage import (
     build_export_schema,
     ensure_csv_exists,
     load_students_from_csv,
     load_students_with_meta,
+    migrate_student_statuses,
     resolve_csv_path,
+    sanitize_spreadsheet_text,
     save_students_to_file,
 )
 from .ui import AttendanceGUI, ScoreSettingsDialog, StudentDialog
@@ -40,7 +42,10 @@ __all__ = [
     "get_scoring_presets",
     "load_students_from_csv",
     "load_students_with_meta",
+    "migrate_student_statuses",
     "pastel_tint",
     "resolve_csv_path",
+    "safe_finite_float",
+    "sanitize_spreadsheet_text",
     "save_students_to_file",
 ]

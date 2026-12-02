@@ -7,7 +7,7 @@ from typing import Optional
 from ..constants import CONFIG_FILENAME
 from ..models import Student
 from ..scoring import ScoringConfig, format_number, pastel_tint
-from ..storage import load_students_with_meta, save_students_to_file
+from ..storage import load_students_with_meta, migrate_student_statuses, save_students_to_file
 from .score_dialog import ScoreSettingsDialog
 from .student_dialog import StudentDialog
 from .theme import apply_app_styles
@@ -584,11 +584,32 @@ class AttendanceGUI:
         self._refresh_class_filter()
         self.refresh_table()
 
+    def _collect_usage_metadata(self) -> tuple[set[str], int]:
+        used_statuses: set[str] = set()
+        max_marked_week = 0
+        for student in self.students:
+            for wk in range(1, max(self.config.total_weeks, 52) + 1):
+                raw = student.weeks.get(f"Week {wk}", "")
+                if str(raw).strip():
+                    max_marked_week = max(max_marked_week, wk)
+                status_name, _, marked = self.config.resolve_cell(raw)
+                if marked and status_name:
+                    used_statuses.add(status_name)
+        return used_statuses, max_marked_week
+
     def open_score_settings(self):
-        dlg = ScoreSettingsDialog(self.root, self.config, current_week=self.current_week)
+        used_statuses, max_marked_week = self._collect_usage_metadata()
+        dlg = ScoreSettingsDialog(
+            self.root,
+            self.config,
+            current_week=self.current_week,
+            used_statuses=used_statuses,
+            max_marked_week=max_marked_week,
+        )
         if dlg.result is None:
             return
         self.config = dlg.result
+        migrate_student_statuses(self.students, dlg.status_renames, dlg.status_removed)
         for student in self.students:
             student.set_config(self.config)
         try:
@@ -627,7 +648,7 @@ class AttendanceGUI:
         if not path:
             return
         try:
-            students, preserved = load_students_with_meta(path, config=self.config)
+            students, preserved = load_students_with_meta(path, config=self.config, sync_weeks=True)
             if not students:
                 raise ValueError("No valid student rows found in the selected file.")
         except (OSError, ValueError, ImportError) as exc:
@@ -653,14 +674,15 @@ class AttendanceGUI:
         )
         if not path:
             return
-        self.csv_filename = path
-        self.save_data()
+        self.save_data(target_path=path)
 
-    def save_data(self) -> bool:
+    def save_data(self, target_path: Optional[str] = None) -> bool:
         config = getattr(self, "config", None) or ScoringConfig.default()
         preserved = getattr(self, "preserved_columns", None)
+        destination = target_path or self.csv_filename
         try:
-            save_students_to_file(self.csv_filename, self.students, config, preserved)
+            save_students_to_file(destination, self.students, config, preserved)
+            self.csv_filename = destination
             if hasattr(self, "root"):
                 self._mark_dirty(False)
             messagebox.showinfo("Success", f"Attendance data saved successfully to:\n{self.csv_filename}")

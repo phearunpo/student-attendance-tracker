@@ -11,13 +11,55 @@ from .constants import (
     WEEK_COLUMN_PATTERN,
 )
 from .models import Student
-from .scoring import ScoringConfig
+from .scoring import ScoringConfig, safe_finite_float
+
+
+def sanitize_spreadsheet_text(value: str) -> str:
+    """Neutralize spreadsheet formula payloads (CWE-1236) while keeping numeric text intact."""
+    text = "" if value is None else str(value)
+    stripped = text.lstrip(" ")
+    if not stripped:
+        return text
+    if stripped[0] in ("=", "+", "-", "@", "\t", "\r"):
+        if safe_finite_float(stripped) is not None:
+            return text
+        return "'" + text
+    return text
+
+
+def migrate_student_statuses(
+    students: list[Student],
+    renames: Optional[dict[str, str]] = None,
+    removed: Optional[dict[str, Optional[str]]] = None,
+) -> int:
+    """Update stored student week labels when statuses are renamed or removed."""
+    rename_map = {k.strip().lower(): v for k, v in (renames or {}).items() if k.strip() and v}
+    remove_map = {k.strip().lower(): v for k, v in (removed or {}).items() if k.strip()}
+    if not rename_map and not remove_map:
+        return 0
+
+    updated = 0
+    for student in students:
+        for week_key, raw in list(student.weeks.items()):
+            text = "" if raw is None else str(raw).strip()
+            if not text:
+                continue
+            key = text.lower()
+            if key in rename_map:
+                student.weeks[week_key] = rename_map[key]
+                updated += 1
+            elif key in remove_map:
+                replacement = remove_map[key]
+                student.weeks[week_key] = replacement if replacement else ""
+                updated += 1
+    return updated
 
 
 def _parse_table_rows(
     fieldnames: list[str],
     rows: list[dict],
     config: Optional[ScoringConfig] = None,
+    sync_weeks: bool = False,
 ) -> tuple[list[Student], list[str]]:
     active_config = config if config is not None else ScoringConfig.default()
     clean_fields = [str(col).strip() for col in (fieldnames or []) if str(col).strip()]
@@ -51,8 +93,9 @@ def _parse_table_rows(
         extra_cols.append(col)
 
     max_week_in_file = max(week_col_map.keys(), default=0)
-    if config is not None and max_week_in_file > active_config.total_weeks:
-        active_config.total_weeks = min(MAX_WEEKS, max_week_in_file)
+    if config is not None and max_week_in_file >= 1:
+        if sync_weeks or max_week_in_file > active_config.total_weeks:
+            active_config.total_weeks = min(MAX_WEEKS, max_week_in_file)
 
     effective_weeks = max(active_config.total_weeks, max_week_in_file)
     students: list[Student] = []
@@ -70,10 +113,7 @@ def _parse_table_rows(
 
         adjustment = 0.0
         if bonus_col and row.get(bonus_col, "") not in (None, ""):
-            try:
-                adjustment = float(row.get(bonus_col, 0.0))
-            except (TypeError, ValueError):
-                adjustment = 0.0
+            adjustment = safe_finite_float(row.get(bonus_col, 0.0), 0.0) or 0.0
 
         notes = str(row.get(notes_col, "") or "").strip() if notes_col else ""
         extra_fields = {col: "" if row.get(col) is None else str(row.get(col)) for col in extra_cols}
@@ -104,6 +144,7 @@ def _parse_table_rows(
 def load_students_with_meta(
     filename: str,
     config: Optional[ScoringConfig] = None,
+    sync_weeks: bool = False,
 ) -> tuple[list[Student], list[str]]:
     if not os.path.exists(filename):
         return [], []
@@ -115,11 +156,11 @@ def load_students_with_meta(
         df = pd.read_excel(filename, dtype=str, keep_default_na=False)
         fieldnames = [str(col) for col in df.columns]
         rows = df.to_dict(orient="records")
-        return _parse_table_rows(fieldnames, rows, config=config)
+        return _parse_table_rows(fieldnames, rows, config=config, sync_weeks=sync_weeks)
 
     with open(filename, mode="r", encoding="utf-8-sig", newline="") as file:
         reader = csv.DictReader(file)
-        return _parse_table_rows(reader.fieldnames or [], list(reader), config=config)
+        return _parse_table_rows(reader.fieldnames or [], list(reader), config=config, sync_weeks=sync_weeks)
 
 
 def load_students_from_csv(filename: str, config: Optional[ScoringConfig] = None) -> list[Student]:
@@ -160,14 +201,18 @@ def save_students_to_file(
     columns, include_bonus, include_notes, extra_cols = build_export_schema(
         students, config, preserved_columns
     )
-    data_dicts = [
-        student.to_dict(
+    data_dicts = []
+    safe_text_cols = {"Student ID", "First Name", "Last Name", "Gender", "Class", "Notes", *extra_cols}
+    for student in students:
+        row = student.to_dict(
             include_bonus=include_bonus,
             include_notes=include_notes,
             extra_columns=extra_cols,
         )
-        for student in students
-    ]
+        for col in safe_text_cols:
+            if col in row and isinstance(row[col], str):
+                row[col] = sanitize_spreadsheet_text(row[col])
+        data_dicts.append(row)
 
     ext = os.path.splitext(filename)[1].lower()
     if ext in (".xlsx", ".xls"):

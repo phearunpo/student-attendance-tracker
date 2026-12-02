@@ -336,5 +336,74 @@ class PackageStructureTests(unittest.TestCase):
         self.assertIs(attendance.AttendanceGUI, UiGui)
 
 
+class EngineeringHardeningTests(unittest.TestCase):
+    def test_nan_and_inf_rejected_in_scoring_and_student(self):
+        cfg = attendance.ScoringConfig(target_scale=float("inf"), custom_max_per_week=float("nan"))
+        self.assertEqual(cfg.target_scale, 10.0)
+        self.assertIsNone(cfg.custom_max_per_week)
+
+        student = attendance.Student(
+            "10", "Test", "Nan", "Female", "Class A",
+            {"Week 1": "nan", "Week 2": "inf", "Week 3": "Present"},
+            config=cfg,
+            adjustment=float("nan"),
+        )
+        self.assertEqual(student.adjustment, 0.0)
+        self.assertAlmostEqual(student.total_score, 1.0)
+
+    def test_formula_injection_sanitized_and_integer_rounding(self):
+        cfg = attendance.ScoringConfig(total_weeks=2, target_scale=10.0, decimal_places=0)
+        student = attendance.Student(
+            "11", "=1+1", "Normal", "Male", "Class A",
+            {"Week 1": "Present", "Week 2": "Present"},
+            config=cfg,
+            adjustment=-0.0,
+            notes="+cmd|' /C calc'!A0",
+        )
+        exported_dict = student.to_dict()
+        self.assertEqual(exported_dict[cfg.scale_column_header], 10)
+        self.assertIsInstance(exported_dict[cfg.scale_column_header], int)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "safe.csv")
+            attendance.save_students_to_file(path, [student], cfg)
+            with open(path, "r", encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+        self.assertEqual(rows[0]["First Name"], "'=1+1")
+        self.assertEqual(rows[0]["Notes"], "'+cmd|' /C calc'!A0")
+        self.assertEqual(rows[0][cfg.scale_column_header], "10")
+
+    def test_sync_weeks_downsizes_when_opening_shorter_csv(self):
+        cfg = attendance.ScoringConfig(total_weeks=20)
+        headers = ["Student ID", "First Name", "Last Name", "Gender", "Class", *[f"Week {w}" for w in range(1, 13)]]
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "short12.csv")
+            with open(path, "w", encoding="utf-8-sig", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=headers)
+                writer.writeheader()
+                writer.writerow({"Student ID": "1", "First Name": "A", "Last Name": "B", "Gender": "F", "Class": "C"})
+            attendance.load_students_with_meta(path, config=cfg, sync_weeks=True)
+        self.assertEqual(cfg.total_weeks, 12)
+
+    def test_status_rename_and_remove_migration(self):
+        cfg = attendance.ScoringConfig.default()
+        s = attendance.Student("12", "Dara", "Keo", "Male", "C1", {"Week 1": "Present", "Week 2": "Late"}, config=cfg)
+        changed = attendance.migrate_student_statuses([s], renames={"Present": "Attended"}, removed={"Late": None})
+        self.assertEqual(changed, 2)
+        self.assertEqual(s.weeks["Week 1"], "Attended")
+        self.assertEqual(s.weeks["Week 2"], "")
+
+    def test_save_data_failure_does_not_overwrite_csv_filename(self):
+        s = attendance.Student("13", "Test", "User", "Female", "C1", {})
+        app = attendance.AttendanceGUI.__new__(attendance.AttendanceGUI)
+        app.students = [s]
+        app.csv_filename = "original.csv"
+        with patch("attendance_tracker.ui.main_window.save_students_to_file", side_effect=PermissionError("Locked")), \
+                patch.object(attendance.messagebox, "showerror"):
+            ok = app.save_data(target_path="failed_target.csv")
+        self.assertFalse(ok)
+        self.assertEqual(app.csv_filename, "original.csv")
+
+
 if __name__ == "__main__":
     unittest.main()
