@@ -1,9 +1,23 @@
 # Student Attendance Tracker
 
-A desktop student attendance tracker built with Python, Tkinter, and CSV files.
-The app records weekly attendance as Present, Permission, Late, or Absent.
+A flexible desktop student attendance tracker built with Python, Tkinter, CSV, and Excel files.
 
 Copyright (c) 2026 Po Phearun. All rights reserved. See [COPYRIGHT](./COPYRIGHT).
+
+## Features
+
+- **Customizable Score Rules (`Customize Score & Rules`)**:
+  - Edit score weights for `Present`, `Permission`, `Absent`, `Late`, or add/remove/reorder custom statuses and colors.
+  - Customize the target score scale (`10pt`, `15pt`, `20pt`, `100%`, or any positive number) and decimal precision (`0–3`).
+  - Choose calculation mode: **All Weeks (Full Term)**, **Up to Current Week**, or **Marked Weeks Only**.
+  - Set custom **Week Weights** (`0x` for holidays/excluded weeks, `1x` normal, `2x` double sessions, or custom multipliers).
+  - Apply one-click presets and persist settings automatically in `attendance_config.json`.
+- **Flexible App & Data Workflow**:
+  - Configurable term length (`1–52` weeks; auto-expands when opening CSV/Excel files with more week columns).
+  - Open and save both `.csv` and `.xlsx` files (`Open File...`, `Save`, `Save As...`).
+  - Add, edit, and delete students directly in the GUI, with per-student **Bonus / Adjustment (`+/-`)** points and **Notes**.
+  - Filter by **Class**, search live by **ID / Name**, sort by any column, and bulk-mark unmarked students.
+  - Keyboard shortcuts: `1–9` to assign status and advance, `Left`/`Right` to cycle status, `Delete` to clear, `Ctrl+S` to save, `Ctrl+O` to open.
 
 ## Requirements
 
@@ -17,21 +31,32 @@ Install the Python packages:
 python -m pip install -r requirements.txt
 ```
 
+## Project Structure
+
+- `AttendanceRecord.py` — Application entry point and public API exports
+- `attendance_tracker/constants.py` — Default schemas, limits, aliases, and scoring presets
+- `attendance_tracker/scoring.py` — `ScoringConfig`, `StatusRule`, formatting, and JSON config persistence
+- `attendance_tracker/models.py` — `Student` domain model and score calculations
+- `attendance_tracker/storage.py` — CSV and Excel loading, schema detection, and atomic saving
+- `attendance_tracker/ui/main_window.py` — `AttendanceGUI` main desktop window, filters, and shortcuts
+- `attendance_tracker/ui/score_dialog.py` — `ScoreSettingsDialog` for status weights, scales, and week weights
+- `attendance_tracker/ui/student_dialog.py` — `StudentDialog` for student details, bonus points, and notes
+- `attendance_tracker/ui/theme.py` — Shared Tkinter styling and dialog centering helpers
+- `convert_to_csv.py` — CLI Excel-to-CSV converter
+
 ## Run
 
-Keep `AttendanceRecord.py` and `student_record.csv` in the same folder, then run:
+Keep `AttendanceRecord.py`, the `attendance_tracker/` folder, and `student_record.csv` in the same folder, then run:
 
 ```powershell
 python AttendanceRecord.py
 ```
 
-The app reads and saves attendance in `student_record.csv`. Keep a backup before
-editing or replacing the student data file.
+The app loads `student_record.csv` by default (or lets you open another `.csv`/`.xlsx` file or create students in the UI). Keep a backup before replacing your data file.
 
 ## Convert an Excel student list
 
-The workbook must contain the columns `Student ID`, `First Name`, `Last Name`,
-`Gender`, and `Class`. Convert to a new CSV (or choose another output path):
+The workbook must contain the columns `Student ID`, `First Name`, `Last Name`, `Gender`, and `Class`. Convert to a new CSV (or choose another output path):
 
 ```powershell
 python convert_to_csv.py --input student_record.xlsx --output imported_students.csv

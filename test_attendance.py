@@ -2,6 +2,7 @@ import csv
 import importlib.util
 import os
 import tempfile
+import tkinter as tk
 import unittest
 from unittest.mock import patch
 
@@ -32,8 +33,87 @@ class StudentTests(unittest.TestCase):
 
         self.assertEqual(student.current_status_text, "Permission")
 
+    def test_custom_status_weights_and_colliding_weights(self):
+        config = attendance.ScoringConfig(
+            statuses=[
+                attendance.StatusRule("Present", 2.0, "#4CAF50"),
+                attendance.StatusRule("Permission", 1.0, "#FF9800"),
+                attendance.StatusRule("Late", 1.0, "#9C27B0"),
+                attendance.StatusRule("Absent", -0.5, "#F44336"),
+            ],
+            total_weeks=10,
+            target_scale=20.0,
+        )
+        student = attendance.Student("2", "Sok", "Dara", "Male", "Class B", {}, config=config)
+        student.set_status("Permission", week_num=1)
+        student.set_status("Late", week_num=2)
+        student.set_status("Absent", week_num=3)
 
-class CsvConnectionTests(unittest.TestCase):
+        self.assertEqual(student.week_status_text(1), "Permission")
+        self.assertEqual(student.week_status_text(2), "Late")
+        self.assertAlmostEqual(student.total_score, 1.5)
+        # Max possible = 10 * 2.0 = 20.0 -> scaled out of 20.0 is 1.5
+        self.assertAlmostEqual(student.scaled_score, 1.5)
+
+    def test_custom_status_addition_and_calculation_modes(self):
+        config = attendance.ScoringConfig(
+            statuses=[
+                attendance.StatusRule("Present", 1.0, "#4CAF50"),
+                attendance.StatusRule("Excused", 1.0, "#2196F3"),
+                attendance.StatusRule("Late", 0.5, "#9C27B0"),
+                attendance.StatusRule("Absent", 0.0, "#F44336"),
+            ],
+            total_weeks=16,
+            target_scale=100.0,
+            calculation_mode="up_to_week",
+        )
+        student = attendance.Student("3", "Chan", "Malis", "Female", "Class A", {}, config=config)
+        student.set_status("Present", week_num=1)
+        student.set_status("Excused", week_num=2)
+        student.set_status("Late", week_num=3)
+        student.set_active_week(3)
+
+        self.assertAlmostEqual(student.total_score, 2.5)
+        self.assertAlmostEqual(student.max_possible_score, 3.0)
+        self.assertAlmostEqual(student.scaled_score, (2.5 / 3.0) * 100.0)
+
+        config.calculation_mode = "recorded_weeks"
+        student.set_status("Present", week_num=5)
+        self.assertAlmostEqual(student.total_score, 3.5)
+        self.assertAlmostEqual(student.max_possible_score, 4.0)
+        self.assertAlmostEqual(student.scaled_score, 87.5)
+
+    def test_week_weights_holiday_and_double_session(self):
+        config = attendance.ScoringConfig(
+            total_weeks=4,
+            target_scale=10.0,
+            week_weights={2: 0.0, 3: 2.0},
+        )
+        student = attendance.Student("4", "Kim", "Long", "Male", "Class A", {}, config=config)
+        student.set_status("Present", week_num=1)  # 1.0 * 1.0 = 1.0
+        student.set_status("Absent", week_num=2)   # Holiday 0x -> 0.0 / 0.0
+        student.set_status("Present", week_num=3)  # 1.0 * 2.0 = 2.0
+        student.set_status("Present", week_num=4)  # 1.0 * 1.0 = 1.0
+
+        # Max possible = 1 + 0 + 2 + 1 = 4.0
+        self.assertAlmostEqual(student.max_possible_score, 4.0)
+        self.assertAlmostEqual(student.total_score, 4.0)
+        self.assertAlmostEqual(student.scaled_score, 10.0)
+
+    def test_bonus_adjustment_and_score_capping(self):
+        config = attendance.ScoringConfig(total_weeks=4, target_scale=10.0, cap_at_scale=True)
+        student = attendance.Student("5", "Lina", "Pich", "Female", "Class A", {}, config=config, adjustment=1.5)
+        for wk in range(1, 5):
+            student.set_status("Present", week_num=wk)
+
+        self.assertAlmostEqual(student.total_score, 5.5)
+        self.assertAlmostEqual(student.scaled_score, 10.0)
+
+        config.cap_at_scale = False
+        self.assertAlmostEqual(student.scaled_score, 13.75)
+
+
+class ConfigAndFileTests(unittest.TestCase):
     def test_project_student_csv_loads(self):
         path = attendance.resolve_csv_path(ROOT)
         students = attendance.load_students_from_csv(path)
@@ -92,6 +172,168 @@ class CsvConnectionTests(unittest.TestCase):
         self.assertEqual(len(loaded), 1)
         self.assertEqual(loaded[0].student_id, "9")
         self.assertEqual(loaded[0].current_status_text, "Present")
+
+    def test_config_save_and_load_round_trip(self):
+        cfg = attendance.ScoringConfig(
+            statuses=[
+                attendance.StatusRule("Present", 2.0, "#4CAF50"),
+                attendance.StatusRule("Late", 1.5, "#9C27B0"),
+                attendance.StatusRule("Excused", 1.0, "#2196F3"),
+                attendance.StatusRule("Absent", 0.0, "#F44336"),
+            ],
+            total_weeks=20,
+            target_scale=100.0,
+            custom_max_per_week=2.0,
+            calculation_mode="recorded_weeks",
+            decimal_places=1,
+            cap_at_scale=True,
+            week_weights={5: 0.0, 10: 2.0},
+            export_week_format="status",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            cfg_path = os.path.join(directory, "attendance_config.json")
+            cfg.save_to_file(cfg_path)
+            loaded = attendance.ScoringConfig.load_from_file(cfg_path)
+
+        self.assertEqual(loaded.total_weeks, 20)
+        self.assertEqual(loaded.target_scale, 100.0)
+        self.assertEqual(loaded.calculation_mode, "recorded_weeks")
+        self.assertEqual(loaded.decimal_places, 1)
+        self.assertTrue(loaded.cap_at_scale)
+        self.assertEqual(loaded.week_weight(5), 0.0)
+        self.assertEqual(loaded.week_weight(10), 2.0)
+        self.assertEqual([s.name for s in loaded.statuses], ["Present", "Late", "Excused", "Absent"])
+
+    def test_auto_expands_weeks_and_preserves_bonus_notes_and_extra_columns(self):
+        config = attendance.ScoringConfig(total_weeks=12, target_scale=20.0)
+        headers = [
+            "Student ID", "First Name", "Last Name", "Gender", "Class",
+            *[f"Week {w}" for w in range(1, 21)],
+            "Email", "Total (12 Max)", "Average (10pt)",
+        ]
+        row = {h: "" for h in headers}
+        row.update({
+            "Student ID": "0012",
+            "First Name": "Nary",
+            "Last Name": "Sok",
+            "Gender": "Female",
+            "Class": "ITE-A",
+            "Week 1": "1.0",
+            "Week 2": "0.75",
+            "Week 20": "Present",
+            "Email": "nary@example.com",
+        })
+
+        with tempfile.TemporaryDirectory() as directory:
+            csv_path = os.path.join(directory, "wide.csv")
+            with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
+                writer = csv.DictWriter(f, fieldnames=headers)
+                writer.writeheader()
+                writer.writerow(row)
+
+            students, preserved = attendance.load_students_with_meta(csv_path, config=config)
+            self.assertEqual(config.total_weeks, 20)
+            self.assertEqual(students[0].week_status_text(1), "Present")
+            self.assertEqual(students[0].week_status_text(2), "Late")
+            self.assertEqual(students[0].week_status_text(20), "Present")
+
+            students[0].adjustment = 1.5
+            students[0].notes = "Makeup lab completed"
+            out_xlsx = os.path.join(directory, "exported.xlsx")
+            attendance.save_students_to_file(out_xlsx, students, config, preserved)
+
+            reloaded, reloaded_preserved = attendance.load_students_with_meta(out_xlsx, config=config)
+
+        self.assertEqual(reloaded[0].student_id, "0012")
+        self.assertEqual(reloaded[0].adjustment, 1.5)
+        self.assertEqual(reloaded[0].notes, "Makeup lab completed")
+        self.assertEqual(reloaded[0].extra_fields.get("Email"), "nary@example.com")
+        self.assertIn("Email", reloaded_preserved)
+
+
+class GuiSmokeTests(unittest.TestCase):
+    def test_gui_initializes_filters_and_updates_statuses(self):
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Tkinter display unavailable: {exc}")
+
+        try:
+            config = attendance.ScoringConfig(total_weeks=8, target_scale=20.0)
+            students = [
+                attendance.Student("101", "Alice", "Lim", "Female", "Group A", {}, config=config),
+                attendance.Student("102", "Bob", "Chea", "Male", "Group B", {}, config=config),
+            ]
+            with tempfile.TemporaryDirectory() as directory:
+                csv_path = os.path.join(directory, "gui_test.csv")
+                app = attendance.AttendanceGUI(root, students, csv_path, config=config)
+                root.update_idletasks()
+
+                self.assertEqual(len(app.tree.get_children()), 2)
+                app.class_filter_var.set("Group B")
+                app.refresh_table()
+                self.assertEqual(len(app.tree.get_children()), 1)
+
+                app.class_filter_var.set("All Classes")
+                app.refresh_table()
+                app.mark_visible_students("Present", only_unmarked=True)
+                self.assertEqual(students[0].current_status_text, "Present")
+                self.assertEqual(students[1].current_status_text, "Present")
+                self.assertAlmostEqual(students[0].scaled_score, 2.5)
+                self.assertTrue(app.dirty)
+        finally:
+            root.destroy()
+
+    def test_score_settings_and_student_dialogs(self):
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Tkinter display unavailable: {exc}")
+
+        try:
+            cfg = attendance.ScoringConfig.default()
+            with patch.object(attendance.ScoreSettingsDialog, "wait_window", return_value=None):
+                dlg = attendance.ScoreSettingsDialog(root, cfg, current_week=4)
+                root.update_idletasks()
+                dlg.preset_var.set("Percentage (100%)")
+                dlg._apply_preset()
+                dlg._on_apply()
+
+            self.assertIsNotNone(dlg.result)
+            self.assertEqual(dlg.result.target_scale, 100.0)
+            self.assertEqual(dlg.result.decimal_places, 1)
+
+            with patch.object(attendance.StudentDialog, "wait_window", return_value=None):
+                sdlg = attendance.StudentDialog(root, "Add Student", {"101"}, default_class="ITE-A")
+                root.update_idletasks()
+                sdlg.id_var.set("201")
+                sdlg.first_var.set("Sok")
+                sdlg.last_var.set("Nary")
+                sdlg.bonus_var.set("1.5")
+                sdlg.notes_var.set("Extra credit")
+                sdlg._on_save()
+
+            self.assertIsNotNone(sdlg.result)
+            self.assertEqual(sdlg.result["student_id"], "201")
+            self.assertEqual(sdlg.result["adjustment"], 1.5)
+            self.assertEqual(sdlg.result["notes"], "Extra credit")
+        finally:
+            root.destroy()
+
+
+class PackageStructureTests(unittest.TestCase):
+    def test_entrypoint_reexports_feature_modules(self):
+        from attendance_tracker.models import Student as ModelStudent
+        from attendance_tracker.scoring import ScoringConfig as CoreScoringConfig
+        from attendance_tracker.storage import load_students_from_csv as storage_loader
+        from attendance_tracker.ui import AttendanceGUI as UiGui
+
+        self.assertIs(attendance.Student, ModelStudent)
+        self.assertIs(attendance.ScoringConfig, CoreScoringConfig)
+        self.assertIs(attendance.load_students_from_csv, storage_loader)
+        self.assertIs(attendance.AttendanceGUI, UiGui)
 
 
 if __name__ == "__main__":

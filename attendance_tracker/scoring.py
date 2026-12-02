@@ -1,0 +1,348 @@
+import copy
+import json
+import math
+import os
+import re
+import tempfile
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Optional
+
+from .constants import (
+    CALCULATION_MODES,
+    DEFAULT_TOTAL_WEEKS,
+    LEGACY_WEIGHT_TO_NAME,
+    MAX_WEEKS,
+    MIN_WEEKS,
+    STATUS_ALIASES,
+)
+
+if TYPE_CHECKING:
+    from .models import Student
+
+
+def format_number(value: float, decimals: int = 2) -> str:
+    """Format a float cleanly without trailing -0.0 artifacts."""
+    rounded = round(float(value), decimals)
+    if abs(rounded) < 1e-12:
+        rounded = 0.0
+    if decimals == 0:
+        return f"{int(round(rounded))}"
+    return f"{rounded:.{decimals}f}"
+
+
+def is_valid_hex_color(value: str) -> bool:
+    return bool(re.fullmatch(r"#[0-9A-Fa-f]{6}", str(value or "").strip()))
+
+
+def pastel_tint(hex_color: str, blend: float = 0.86) -> str:
+    """Blend a hex color toward white for readable row background highlights."""
+    cleaned = str(hex_color or "").strip().lstrip("#")
+    if len(cleaned) != 6:
+        return "#F5F5F5"
+    try:
+        r = int(cleaned[0:2], 16)
+        g = int(cleaned[2:4], 16)
+        b = int(cleaned[4:6], 16)
+    except ValueError:
+        return "#F5F5F5"
+    nr = int(r + (255 - r) * blend)
+    ng = int(g + (255 - g) * blend)
+    nb = int(b + (255 - b) * blend)
+    return f"#{nr:02X}{ng:02X}{nb:02X}"
+
+
+@dataclass
+class StatusRule:
+    """Configurable attendance status name, per-week point weight, and badge color."""
+
+    name: str
+    weight: float
+    color: str = "#607D8B"
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "weight": float(self.weight),
+            "color": self.color if is_valid_hex_color(self.color) else "#607D8B",
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Optional["StatusRule"]:
+        name = str(data.get("name", "")).strip()
+        if not name:
+            return None
+        try:
+            weight = float(data.get("weight", 0.0))
+        except (TypeError, ValueError):
+            weight = 0.0
+        color = str(data.get("color", "#607D8B")).strip()
+        if not is_valid_hex_color(color):
+            color = "#607D8B"
+        return cls(name=name, weight=weight, color=color)
+
+
+def default_status_rules() -> list[StatusRule]:
+    return [
+        StatusRule("Present", 1.0, "#4CAF50"),
+        StatusRule("Permission", 0.5, "#FF9800"),
+        StatusRule("Absent", 0.0, "#F44336"),
+        StatusRule("Late", 0.75, "#9C27B0"),
+    ]
+
+
+@dataclass
+class ScoringConfig:
+    """Stores customizable scoring rules, scale, term weeks, and per-week multipliers."""
+
+    statuses: list[StatusRule] = field(default_factory=default_status_rules)
+    total_weeks: int = DEFAULT_TOTAL_WEEKS
+    target_scale: float = 10.0
+    custom_max_per_week: Optional[float] = None
+    calculation_mode: str = "all_weeks"
+    decimal_places: int = 2
+    cap_at_scale: bool = False
+    week_weights: dict[int, float] = field(default_factory=dict)
+    export_week_format: str = "status"
+
+    def __post_init__(self):
+        self.normalize()
+
+    def normalize(self):
+        if not self.statuses or len(self.statuses) < 2:
+            self.statuses = default_status_rules()
+        else:
+            seen = set()
+            unique_statuses = []
+            for rule in self.statuses:
+                key = rule.name.strip().lower()
+                if key and key not in seen:
+                    seen.add(key)
+                    unique_statuses.append(
+                        StatusRule(
+                            name=rule.name.strip(),
+                            weight=float(rule.weight),
+                            color=rule.color if is_valid_hex_color(rule.color) else "#607D8B",
+                        )
+                    )
+            self.statuses = unique_statuses if len(unique_statuses) >= 2 else default_status_rules()
+
+        try:
+            weeks = int(self.total_weeks)
+        except (TypeError, ValueError):
+            weeks = DEFAULT_TOTAL_WEEKS
+        self.total_weeks = max(MIN_WEEKS, min(MAX_WEEKS, weeks))
+
+        try:
+            scale = float(self.target_scale)
+        except (TypeError, ValueError):
+            scale = 10.0
+        self.target_scale = scale if scale > 0 else 10.0
+
+        if self.custom_max_per_week is not None:
+            try:
+                custom_max = float(self.custom_max_per_week)
+                self.custom_max_per_week = custom_max if custom_max > 0 else None
+            except (TypeError, ValueError):
+                self.custom_max_per_week = None
+
+        if self.calculation_mode not in CALCULATION_MODES:
+            self.calculation_mode = "all_weeks"
+
+        try:
+            decimals = int(self.decimal_places)
+        except (TypeError, ValueError):
+            decimals = 2
+        self.decimal_places = max(0, min(3, decimals))
+
+        self.cap_at_scale = bool(self.cap_at_scale)
+
+        cleaned_weights = {}
+        for k, v in (self.week_weights or {}).items():
+            try:
+                wk = int(k)
+                wt = float(v)
+                if MIN_WEEKS <= wk <= MAX_WEEKS and wt >= 0 and not math.isclose(wt, 1.0, abs_tol=1e-9):
+                    cleaned_weights[wk] = wt
+            except (TypeError, ValueError):
+                continue
+        self.week_weights = cleaned_weights
+
+        if self.export_week_format not in ("status", "score"):
+            self.export_week_format = "status"
+
+    @classmethod
+    def default(cls) -> "ScoringConfig":
+        return cls()
+
+    def copy(self) -> "ScoringConfig":
+        return copy.deepcopy(self)
+
+    @property
+    def status_names(self) -> list[str]:
+        return [rule.name for rule in self.statuses]
+
+    @property
+    def max_points_per_week(self) -> float:
+        if self.custom_max_per_week is not None and self.custom_max_per_week > 0:
+            return float(self.custom_max_per_week)
+        positive = [rule.weight for rule in self.statuses if rule.weight > 0]
+        return max(positive) if positive else 1.0
+
+    @property
+    def default_unmarked_status(self) -> str:
+        for rule in self.statuses:
+            if rule.name.lower() == "absent":
+                return rule.name
+        zero_or_min = min(self.statuses, key=lambda r: r.weight)
+        return zero_or_min.name
+
+    @property
+    def total_column_header(self) -> str:
+        return f"Total ({self.full_term_max_score:g} Max)"
+
+    @property
+    def scale_column_header(self) -> str:
+        return f"Average ({self.target_scale:g}pt)"
+
+    @property
+    def full_term_max_score(self) -> float:
+        return sum(self.max_points_per_week * self.week_weight(w) for w in range(1, self.total_weeks + 1))
+
+    def week_weight(self, week_num: int) -> float:
+        return float(self.week_weights.get(int(week_num), 1.0))
+
+    def get_status(self, name: str) -> Optional[StatusRule]:
+        target = str(name or "").strip().lower()
+        for rule in self.statuses:
+            if rule.name.lower() == target:
+                return rule
+        return None
+
+    def resolve_cell(self, raw_val) -> tuple[Optional[str], float, bool]:
+        """Resolve a stored week cell into (canonical_status_name_or_None, weight, is_marked)."""
+        if raw_val is None:
+            return None, 0.0, False
+        text = str(raw_val).strip()
+        if not text:
+            return None, 0.0, False
+
+        direct = self.get_status(text)
+        if direct is not None:
+            return direct.name, direct.weight, True
+
+        alias_target = STATUS_ALIASES.get(text.lower())
+        if alias_target:
+            aliased = self.get_status(alias_target)
+            if aliased is not None:
+                return aliased.name, aliased.weight, True
+
+        try:
+            numeric = float(text)
+        except ValueError:
+            return None, 0.0, True
+
+        for rule in self.statuses:
+            if math.isclose(rule.weight, numeric, abs_tol=1e-9):
+                return rule.name, rule.weight, True
+
+        for legacy_val, legacy_name in LEGACY_WEIGHT_TO_NAME.items():
+            if math.isclose(legacy_val, numeric, abs_tol=1e-9):
+                matched = self.get_status(legacy_name)
+                if matched is not None:
+                    return matched.name, matched.weight, True
+
+        return None, numeric, True
+
+    def max_possible_score(self, active_week: int = 1, student: Optional["Student"] = None) -> float:
+        max_per_wk = self.max_points_per_week
+        if self.calculation_mode == "up_to_week":
+            limit = max(1, min(self.total_weeks, int(active_week)))
+            return sum(max_per_wk * self.week_weight(w) for w in range(1, limit + 1))
+        if self.calculation_mode == "recorded_weeks" and student is not None:
+            return sum(
+                max_per_wk * self.week_weight(w)
+                for w in range(1, self.total_weeks + 1)
+                if student.is_week_marked(w)
+            )
+        return self.full_term_max_score
+
+    def to_dict(self) -> dict:
+        return {
+            "statuses": [rule.to_dict() for rule in self.statuses],
+            "total_weeks": self.total_weeks,
+            "target_scale": self.target_scale,
+            "custom_max_per_week": self.custom_max_per_week,
+            "calculation_mode": self.calculation_mode,
+            "decimal_places": self.decimal_places,
+            "cap_at_scale": self.cap_at_scale,
+            "week_weights": {str(k): v for k, v in sorted(self.week_weights.items())},
+            "export_week_format": self.export_week_format,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "ScoringConfig":
+        if not isinstance(data, dict):
+            return cls.default()
+        raw_statuses = data.get("statuses") or []
+        parsed_statuses = []
+        for item in raw_statuses:
+            if isinstance(item, dict):
+                rule = StatusRule.from_dict(item)
+                if rule is not None:
+                    parsed_statuses.append(rule)
+        raw_week_weights = data.get("week_weights") or {}
+        parsed_weights = {}
+        if isinstance(raw_week_weights, dict):
+            for k, v in raw_week_weights.items():
+                try:
+                    parsed_weights[int(k)] = float(v)
+                except (TypeError, ValueError):
+                    continue
+        return cls(
+            statuses=parsed_statuses or default_status_rules(),
+            total_weeks=data.get("total_weeks", DEFAULT_TOTAL_WEEKS),
+            target_scale=data.get("target_scale", 10.0),
+            custom_max_per_week=data.get("custom_max_per_week"),
+            calculation_mode=data.get("calculation_mode", "all_weeks"),
+            decimal_places=data.get("decimal_places", 2),
+            cap_at_scale=data.get("cap_at_scale", False),
+            week_weights=parsed_weights,
+            export_week_format=data.get("export_week_format", "status"),
+        )
+
+    def save_to_file(self, path: str):
+        directory = os.path.dirname(os.path.abspath(path))
+        os.makedirs(directory, exist_ok=True)
+        temp_file = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=directory,
+                prefix=".config-",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                temp_file = f.name
+                json.dump(self.to_dict(), f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_file, path)
+            temp_file = None
+        finally:
+            if temp_file and os.path.exists(temp_file):
+                try:
+                    os.remove(temp_file)
+                except OSError:
+                    pass
+
+    @classmethod
+    def load_from_file(cls, path: str) -> "ScoringConfig":
+        if not path or not os.path.exists(path):
+            return cls.default()
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return cls.from_dict(data)
+        except (OSError, ValueError, TypeError):
+            return cls.default()
