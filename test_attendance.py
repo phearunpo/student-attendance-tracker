@@ -700,6 +700,67 @@ class EngineeringHardeningTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_gui_undo_at_risk_filter_grid_sync_and_button_wrapping(self):
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Tkinter display unavailable: {exc}")
+
+        try:
+            cfg = attendance.ScoringConfig(
+                statuses=[
+                    attendance.StatusRule("Present", 1.0, "#4CAF50"),
+                    attendance.StatusRule("Permission", 0.5, "#FF9800"),
+                    attendance.StatusRule("Absent", 0.0, "#F44336"),
+                    attendance.StatusRule("Late", 0.75, "#9C27B0"),
+                    attendance.StatusRule("Excused", 1.0, "#2196F3"),
+                    attendance.StatusRule("Online", 1.0, "#009688"),
+                ],
+                total_weeks=4,
+                target_scale=10.0,
+                absence_warning_limit=2,
+            )
+            students = [
+                attendance.Student("1", "Risk", "Student", "Female", "A", {"Week 1": "Absent", "Week 2": "Absent"}, config=cfg),
+                attendance.Student("2", "Safe", "Student", "Male", "A", {"Week 1": "Present"}, config=cfg),
+            ]
+            with tempfile.TemporaryDirectory() as directory:
+                csv_path = os.path.join(directory, "ux_test.csv")
+                app = attendance.AttendanceGUI(root, students, csv_path, config=cfg)
+                root.update_idletasks()
+
+                # Status buttons wrap onto 2 grid rows when > 5 statuses
+                self.assertEqual(len(app.status_buttons), 6)
+                self.assertEqual(app.status_buttons[5].grid_info()["row"], 1)
+
+                # At-risk filter shows only student "1"
+                app.at_risk_only_var.set(True)
+                app.refresh_table()
+                self.assertEqual(app.tree.get_children(), ("0",))
+                app.at_risk_only_var.set(False)
+                app.refresh_table()
+
+                # Grid edit updates both Roll Call and Term Grid, and Undo restores it
+                app._on_grid_cell_status(1, 2, "Late")
+                self.assertEqual(students[1].week_status_text(2), "Late")
+                self.assertEqual(app.term_grid.tree.item("1", "values")[4], "L")
+
+                app.undo()
+                self.assertFalse(app.students[1].is_week_marked(2))
+                self.assertEqual(app.term_grid.tree.item("1", "values")[4], "-")
+
+                # Jump to week switches active week and tab
+                app._jump_to_week(3)
+                self.assertEqual(app.current_week, 3)
+
+                # Focus returns to tree when class filter changes
+                with patch.object(app.tree, "focus_set") as focus_mock:
+                    app._on_class_filter_changed()
+                focus_mock.assert_called_once()
+        finally:
+            root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

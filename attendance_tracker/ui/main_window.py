@@ -1,3 +1,4 @@
+import copy
 import math
 import os
 import tkinter as tk
@@ -6,11 +7,16 @@ from typing import Optional
 
 from ..constants import CONFIG_FILENAME
 from ..models import Student
+from ..reports import save_html_report
 from ..scoring import ScoringConfig, format_number, pastel_tint
 from ..storage import load_students_with_meta, migrate_student_statuses, save_students_to_file
+from .roster_dialog import PasteRosterDialog
 from .score_dialog import ScoreSettingsDialog
 from .student_dialog import StudentDialog
-from .theme import apply_app_styles
+from .term_grid import TermGridFrame
+from .theme import apply_app_styles, make_action_button
+
+MAX_UNDO_STEPS = 50
 
 
 class AttendanceGUI:
@@ -42,9 +48,10 @@ class AttendanceGUI:
         self.visible_indices: list[int] = []
         self.status_buttons: list[tk.Button] = []
         self._search_after_id: Optional[str] = None
+        self._undo_stack: list[tuple[str, list[Student], bool, int]] = []
 
-        self.root.geometry("1040x660")
-        self.root.minsize(860, 540)
+        self.root.geometry("1120x700")
+        self.root.minsize(900, 560)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         apply_app_styles(self.root)
@@ -53,6 +60,7 @@ class AttendanceGUI:
         self._refresh_class_filter()
         self._rebuild_status_buttons()
         self._apply_tree_headers_and_tags()
+        self._update_undo_controls()
         self.load_week_data()
         self._update_window_title()
 
@@ -60,15 +68,22 @@ class AttendanceGUI:
         menubar = tk.Menu(self.root)
 
         file_menu = tk.Menu(menubar, tearoff=0)
+        file_menu.add_command(label="New Blank Roster / Paste...", command=self.new_roster_dialog)
         file_menu.add_command(label="Open CSV / Excel...", accelerator="Ctrl+O", command=self.open_file_dialog)
         file_menu.add_command(label="Save", accelerator="Ctrl+S", command=self.save_data)
         file_menu.add_command(label="Save As (CSV / Excel)...", command=self.save_as_dialog)
+        file_menu.add_command(label="Export HTML Report...", command=self.export_html_report_dialog)
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self._on_close)
         menubar.add_cascade(label="File", menu=file_menu)
 
+        self.edit_menu = tk.Menu(menubar, tearoff=0)
+        self.edit_menu.add_command(label="Undo", accelerator="Ctrl+Z", command=self.undo, state=tk.DISABLED)
+        menubar.add_cascade(label="Edit", menu=self.edit_menu)
+
         student_menu = tk.Menu(menubar, tearoff=0)
         student_menu.add_command(label="Add Student...", command=self.add_student_dialog)
+        student_menu.add_command(label="Quick Paste / Import Students...", command=self.paste_import_dialog)
         student_menu.add_command(label="Edit Selected / Bonus...", command=self.edit_selected_student_dialog)
         student_menu.add_command(label="Delete Selected", command=self.delete_selected_student)
         student_menu.add_separator()
@@ -94,6 +109,7 @@ class AttendanceGUI:
         self.root.config(menu=menubar)
 
     def setup_ui(self):
+        # Row 1: File & Settings bar
         bar1 = ttk.Frame(self.root, padding=(10, 8, 10, 4))
         bar1.pack(fill=tk.X)
 
@@ -101,15 +117,17 @@ class AttendanceGUI:
         ttk.Label(bar1, textvariable=self.file_label_var, font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT)
 
         ttk.Button(bar1, text="Customize Score & Rules", command=self.open_score_settings).pack(side=tk.RIGHT, padx=(6, 0))
-        ttk.Button(bar1, text="+ Add Student", command=self.add_student_dialog).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(bar1, text="Export Report", command=self.export_html_report_dialog).pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(bar1, text="Save As...", command=self.save_as_dialog).pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(bar1, text="Open File...", command=self.open_file_dialog).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(bar1, text="New Roster", command=self.new_roster_dialog).pack(side=tk.RIGHT, padx=(6, 0))
 
-        bar2 = ttk.Frame(self.root, padding=(10, 4, 10, 6))
+        # Row 2: Week selector, filters, search
+        bar2 = ttk.Frame(self.root, padding=(10, 4, 10, 4))
         bar2.pack(fill=tk.X)
 
         ttk.Label(bar2, text="Week:", font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(bar2, text="<", width=3, command=lambda: self._step_week(-1)).pack(side=tk.LEFT)
+        ttk.Button(bar2, text="<", width=3, command=lambda: self._step_week(-1, focus_tree=True)).pack(side=tk.LEFT)
 
         self.week_var = tk.IntVar(value=1)
         self.week_spinbox = ttk.Spinbox(
@@ -122,98 +140,154 @@ class AttendanceGUI:
             command=self.load_week_data,
         )
         self.week_spinbox.pack(side=tk.LEFT, padx=4)
-        self.week_spinbox.bind("<Return>", lambda _e: self.load_week_data())
+        self.week_spinbox.bind("<Return>", lambda _e: self._apply_week_from_spinbox())
         self.week_spinbox.bind("<FocusOut>", lambda _e: self.load_week_data())
 
-        ttk.Button(bar2, text=">", width=3, command=lambda: self._step_week(1)).pack(side=tk.LEFT)
+        ttk.Button(bar2, text=">", width=3, command=lambda: self._step_week(1, focus_tree=True)).pack(side=tk.LEFT)
 
         self.week_info_var = tk.StringVar()
-        ttk.Label(bar2, textvariable=self.week_info_var, foreground="#455A64").pack(side=tk.LEFT, padx=(8, 16))
+        ttk.Label(bar2, textvariable=self.week_info_var, foreground="#455A64").pack(side=tk.LEFT, padx=(8, 14))
 
         ttk.Label(bar2, text="Class:").pack(side=tk.LEFT, padx=(0, 4))
         self.class_filter_var = tk.StringVar(value="All Classes")
-        self.class_combo = ttk.Combobox(bar2, textvariable=self.class_filter_var, state="readonly", width=16)
+        self.class_combo = ttk.Combobox(bar2, textvariable=self.class_filter_var, state="readonly", width=15)
         self.class_combo.pack(side=tk.LEFT, padx=(0, 12))
-        self.class_combo.bind("<<ComboboxSelected>>", lambda _e: self.refresh_table())
+        self.class_combo.bind("<<ComboboxSelected>>", self._on_class_filter_changed)
 
         ttk.Label(bar2, text="Search:").pack(side=tk.LEFT, padx=(0, 4))
         self.search_var = tk.StringVar()
-        self.search_entry = ttk.Entry(bar2, textvariable=self.search_var, width=22)
+        self.search_entry = ttk.Entry(bar2, textvariable=self.search_var, width=20)
         self.search_entry.pack(side=tk.LEFT)
         self.search_var.trace_add("write", self._schedule_search_refresh)
-        ttk.Button(bar2, text="Clear", width=6, command=lambda: self.search_var.set("")).pack(side=tk.LEFT, padx=(4, 0))
+        self.search_entry.bind("<Return>", self._on_search_return)
+        ttk.Button(bar2, text="Clear", width=6, command=self._clear_search).pack(side=tk.LEFT, padx=(4, 12))
 
+        self.at_risk_only_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            bar2,
+            text="At Risk Only",
+            variable=self.at_risk_only_var,
+            command=self._on_at_risk_filter_changed,
+        ).pack(side=tk.LEFT)
+
+        # Row 3: Roster & Quick Actions toolbar
+        bar3 = ttk.Frame(self.root, padding=(10, 2, 10, 4))
+        bar3.pack(fill=tk.X)
+
+        ttk.Button(bar3, text="+ Add Student", command=self.add_student_dialog).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(bar3, text="Quick Paste", command=self.paste_import_dialog).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(bar3, text="Edit / Bonus", command=self.edit_selected_student_dialog).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(bar3, text="Delete", command=self.delete_selected_student).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(bar3, text="Clear Status", command=self.clear_selected_status).pack(side=tk.LEFT, padx=(0, 6))
+        self.mark_unmarked_btn = ttk.Button(
+            bar3,
+            text="Mark Unmarked Present",
+            command=lambda: self.mark_visible_students(self._primary_positive_status(), only_unmarked=True),
+        )
+        self.mark_unmarked_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self.undo_btn = ttk.Button(bar3, text="Undo", command=self.undo, state=tk.DISABLED)
+        self.undo_btn.pack(side=tk.RIGHT)
+
+        # Summary Bar
         self.summary_var = tk.StringVar()
         summary_frame = ttk.Frame(self.root, padding=(12, 2, 12, 4))
         summary_frame.pack(fill=tk.X)
         ttk.Label(summary_frame, textvariable=self.summary_var, foreground="#37474F").pack(anchor=tk.W)
 
-        table_frame = ttk.Frame(self.root, padding=(10, 0, 10, 4))
-        table_frame.pack(fill=tk.BOTH, expand=True)
-        table_frame.rowconfigure(0, weight=1)
-        table_frame.columnconfigure(0, weight=1)
+        # Main Tabbed Area (Weekly Roll Call + Term Grid)
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 4))
 
-        columns = ("id", "name", "gender", "class", "status", "bonus", "total", "score")
-        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse")
+        roll_tab = ttk.Frame(self.notebook)
+        self.notebook.add(roll_tab, text="Weekly Roll Call")
+        roll_tab.rowconfigure(0, weight=1)
+        roll_tab.columnconfigure(0, weight=1)
 
-        self.tree.column("id", width=75, minwidth=60, stretch=False, anchor=tk.CENTER)
-        self.tree.column("name", width=220, minwidth=150, stretch=True, anchor=tk.W)
-        self.tree.column("gender", width=75, minwidth=65, stretch=False, anchor=tk.CENTER)
-        self.tree.column("class", width=110, minwidth=80, stretch=False, anchor=tk.CENTER)
-        self.tree.column("status", width=120, minwidth=95, stretch=False, anchor=tk.CENTER)
-        self.tree.column("bonus", width=70, minwidth=55, stretch=False, anchor=tk.CENTER)
-        self.tree.column("total", width=105, minwidth=85, stretch=False, anchor=tk.CENTER)
-        self.tree.column("score", width=115, minwidth=95, stretch=False, anchor=tk.CENTER)
+        columns = ("id", "name", "gender", "class", "status", "breakdown", "bonus", "total", "score")
+        self.tree = ttk.Treeview(roll_tab, columns=columns, show="headings", selectmode="browse")
 
-        y_scrollbar = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree.yview)
-        x_scrollbar = ttk.Scrollbar(table_frame, orient=tk.HORIZONTAL, command=self.tree.xview)
+        self.tree.column("id", width=70, minwidth=55, stretch=False, anchor=tk.CENTER)
+        self.tree.column("name", width=210, minwidth=140, stretch=True, anchor=tk.W)
+        self.tree.column("gender", width=70, minwidth=60, stretch=False, anchor=tk.CENTER)
+        self.tree.column("class", width=105, minwidth=75, stretch=False, anchor=tk.CENTER)
+        self.tree.column("status", width=115, minwidth=95, stretch=False, anchor=tk.CENTER)
+        self.tree.column("breakdown", width=115, minwidth=90, stretch=False, anchor=tk.CENTER)
+        self.tree.column("bonus", width=65, minwidth=55, stretch=False, anchor=tk.CENTER)
+        self.tree.column("total", width=100, minwidth=80, stretch=False, anchor=tk.CENTER)
+        self.tree.column("score", width=110, minwidth=90, stretch=False, anchor=tk.CENTER)
+
+        y_scrollbar = ttk.Scrollbar(roll_tab, orient=tk.VERTICAL, command=self.tree.yview)
+        x_scrollbar = ttk.Scrollbar(roll_tab, orient=tk.HORIZONTAL, command=self.tree.xview)
         self.tree.configure(yscrollcommand=y_scrollbar.set, xscrollcommand=x_scrollbar.set)
         self.tree.grid(row=0, column=0, sticky=tk.NSEW)
         y_scrollbar.grid(row=0, column=1, sticky=tk.NS)
         x_scrollbar.grid(row=1, column=0, sticky=tk.EW)
 
-        self.tree.bind("<Double-1>", lambda _e: self.edit_selected_student_dialog())
+        self.term_grid = TermGridFrame(
+            self.notebook,
+            on_set_cell_status=self._on_grid_cell_status,
+            on_jump_to_week=self._jump_to_week,
+        )
+        self.notebook.add(self.term_grid, text="Term Grid (All Weeks)")
 
+        self.row_context_menu = tk.Menu(self.root, tearoff=0)
+        self.tree.bind("<Double-1>", lambda _e: self.edit_selected_student_dialog())
+        self.tree.bind("<Button-3>", self._on_tree_right_click)
+
+        # Keyboard shortcuts (guarded against text input focus)
         self.root.bind("<Left>", lambda _e: self._on_hotkey_cycle(-1))
         self.root.bind("<Right>", lambda _e: self._on_hotkey_cycle(1))
+        self.root.bind("<space>", lambda _e: self._on_hotkey_cycle(1))
         self.root.bind("<Delete>", lambda _e: self._on_hotkey_clear())
         self.root.bind("<BackSpace>", lambda _e: self._on_hotkey_clear())
         self.root.bind("<Control-s>", lambda _e: self.save_data())
         self.root.bind("<Control-S>", lambda _e: self.save_data())
         self.root.bind("<Control-o>", lambda _e: self.open_file_dialog())
         self.root.bind("<Control-O>", lambda _e: self.open_file_dialog())
+        self.root.bind("<Control-z>", lambda _e: self._on_hotkey_undo())
+        self.root.bind("<Control-Z>", lambda _e: self._on_hotkey_undo())
         for num in range(1, 10):
             self.root.bind(f"<Key-{num}>", lambda _e, idx=num - 1: self._on_number_hotkey(idx))
             self.root.bind(f"<KP_{num}>", lambda _e, idx=num - 1: self._on_number_hotkey(idx))
 
+        # Bottom Controls: Overflow-proof Status Buttons + Save
         bottom_outer = ttk.Frame(self.root, padding=(10, 6, 10, 10))
         bottom_outer.pack(fill=tk.X)
 
         self.status_buttons_frame = ttk.Frame(bottom_outer)
         self.status_buttons_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        right_actions = ttk.Frame(bottom_outer)
-        right_actions.pack(side=tk.RIGHT)
-        ttk.Button(right_actions, text="Clear", command=self.clear_selected_status).pack(side=tk.LEFT, padx=3)
-        self.mark_unmarked_btn = ttk.Button(
-            right_actions,
-            text="Mark Unmarked Present",
-            command=lambda: self.mark_visible_students(self._primary_positive_status(), only_unmarked=True),
-        )
-        self.mark_unmarked_btn.pack(side=tk.LEFT, padx=3)
-        ttk.Button(right_actions, text="Edit / Bonus", command=self.edit_selected_student_dialog).pack(side=tk.LEFT, padx=3)
+        save_wrap = ttk.Frame(bottom_outer)
+        save_wrap.pack(side=tk.RIGHT, anchor=tk.S, padx=(10, 0))
+        self.save_btn = make_action_button(save_wrap, "Save", "#1976D2", self.save_data, padx=18, pady=6)
+        self.save_btn.pack()
 
-        self.save_btn = tk.Button(
-            right_actions,
-            text="Save",
-            bg="#1976D2",
-            fg="white",
-            font=("Segoe UI", 10, "bold"),
-            padx=14,
-            pady=3,
-            command=self.save_data,
-        )
-        self.save_btn.pack(side=tk.LEFT, padx=(8, 0))
+    def _apply_week_from_spinbox(self):
+        self.load_week_data()
+        self.tree.focus_set()
+
+    def _on_class_filter_changed(self, _event=None):
+        self.refresh_table()
+        self.tree.focus_set()
+
+    def _on_at_risk_filter_changed(self):
+        self.refresh_table()
+        self.tree.focus_set()
+
+    def _on_search_return(self, _event=None):
+        if self._search_after_id is not None:
+            self.root.after_cancel(self._search_after_id)
+            self._search_after_id = None
+        self.refresh_table()
+        self.tree.focus_set()
+
+    def _clear_search(self):
+        self.search_var.set("")
+        if self._search_after_id is not None:
+            self.root.after_cancel(self._search_after_id)
+            self._search_after_id = None
+        self.refresh_table()
+        self.tree.focus_set()
 
     def _schedule_search_refresh(self, *_args):
         if self._search_after_id is not None:
@@ -238,6 +312,11 @@ class AttendanceGUI:
             return
         self.clear_selected_status()
 
+    def _on_hotkey_undo(self):
+        if self._is_typing_in_input():
+            return
+        self.undo()
+
     def _on_number_hotkey(self, status_idx: int):
         if self._is_typing_in_input():
             return
@@ -252,20 +331,21 @@ class AttendanceGUI:
             widget.destroy()
         self.status_buttons.clear()
 
+        max_per_row = 5
         for idx, rule in enumerate(self.config.statuses):
             shortcut = f"[{idx + 1}] " if idx < 9 else ""
             label = f"{shortcut}{rule.name} ({rule.weight:g})"
-            btn = tk.Button(
+            btn = make_action_button(
                 self.status_buttons_frame,
                 text=label,
                 bg=rule.color,
-                fg="white",
-                font=("Segoe UI", 10, "bold"),
-                padx=10,
-                pady=3,
                 command=lambda name=rule.name: self.set_status_for_selected(name),
+                padx=12,
+                pady=5,
             )
-            btn.pack(side=tk.LEFT, padx=(0, 6))
+            r = idx // max_per_row
+            c = idx % max_per_row
+            btn.grid(row=r, column=c, padx=(0, 6), pady=(0, 4 if len(self.config.statuses) > max_per_row else 0), sticky=tk.W)
             self.status_buttons.append(btn)
 
         if hasattr(self, "mark_unmarked_btn"):
@@ -278,6 +358,7 @@ class AttendanceGUI:
             "gender": "Gender",
             "class": "Class",
             "status": f"Week {self.current_week} Status",
+            "breakdown": "Summary",
             "bonus": "Bonus",
             "total": self.config.total_column_header,
             "score": f"Score ({self.config.target_scale:g}pt)",
@@ -289,12 +370,18 @@ class AttendanceGUI:
             self.tree.heading(col_id, text=title + arrow, command=lambda c=col_id: self._sort_by_column(c))
 
         self.tree.tag_configure("unmarked", background="#FFFFFF", foreground="#78909C")
+        self.tree.tag_configure("unmarked_risk", background="#FFF3F0", foreground="#B71C1C")
         self.tree.tag_configure("custom_numeric", background="#ECEFF1", foreground="#263238")
         for rule in self.config.statuses:
             self.tree.tag_configure(
                 f"status::{rule.name}",
                 background=pastel_tint(rule.color),
                 foreground="#1A1A1A",
+            )
+            self.tree.tag_configure(
+                f"status::{rule.name}::risk",
+                background=pastel_tint(rule.color),
+                foreground="#B71C1C",
             )
 
     def _refresh_class_filter(self):
@@ -305,11 +392,32 @@ class AttendanceGUI:
         if current not in options:
             self.class_filter_var.set("All Classes")
 
-    def _step_week(self, delta: int):
+    def _step_week(self, delta: int, focus_tree: bool = False):
         new_week = max(1, min(self.config.total_weeks, self.current_week + delta))
         if new_week != self.current_week:
             self.week_var.set(new_week)
             self.load_week_data()
+        if focus_tree:
+            self.tree.focus_set()
+
+    def _jump_to_week(self, week_num: int):
+        wk = max(1, min(self.config.total_weeks, int(week_num)))
+        self.week_var.set(wk)
+        self.load_week_data()
+        self.notebook.select(0)
+        self.tree.focus_set()
+
+    def _on_grid_cell_status(self, student_idx: int, week_num: int, status_name: Optional[str]):
+        if not (0 <= student_idx < len(self.students)):
+            return
+        self._push_undo("Edit Term Grid cell")
+        student = self.students[student_idx]
+        if status_name is None:
+            student.clear_status(week_num=week_num)
+        else:
+            student.set_status(status_name, week_num=week_num)
+        self._mark_dirty(True)
+        self.refresh_table()
 
     def load_week_data(self):
         try:
@@ -336,13 +444,18 @@ class AttendanceGUI:
         self._apply_tree_headers_and_tags()
         self.refresh_table()
 
-    def _filtered_student_indices(self, cached_metrics: Optional[dict[int, tuple[float, float]]] = None) -> list[int]:
+    def _filtered_student_indices(self, cached_metrics: Optional[dict[int, tuple]] = None) -> list[int]:
         class_filter = self.class_filter_var.get()
         query = self.search_var.get().strip().lower()
+        at_risk_only = self.at_risk_only_var.get()
         matched = []
         for idx, student in enumerate(self.students):
             if class_filter != "All Classes" and student.your_class != class_filter:
                 continue
+            if at_risk_only:
+                risk = cached_metrics[idx][2] if cached_metrics and idx in cached_metrics else student.is_at_risk()
+                if not risk:
+                    continue
             if query:
                 haystack = f"{student.student_id} {student.display_name} {student.your_class}".lower()
                 if query not in haystack:
@@ -361,7 +474,7 @@ class AttendanceGUI:
         return matched
 
     @staticmethod
-    def _sort_key(student: Student, column: str, metrics: Optional[tuple[float, float]] = None):
+    def _sort_key(student: Student, column: str, metrics: Optional[tuple] = None):
         if column == "id":
             sid = student.student_id
             return (0, int(sid)) if sid.isdigit() else (1, sid.lower())
@@ -373,6 +486,8 @@ class AttendanceGUI:
             return student.your_class.lower()
         if column == "status":
             return student.week_display_text().lower()
+        if column == "breakdown":
+            return student.breakdown_text().lower()
         if column == "bonus":
             return student.adjustment
         if column == "total":
@@ -393,26 +508,35 @@ class AttendanceGUI:
     def _row_values_and_tag(
         self,
         student: Student,
-        metrics: Optional[tuple[float, float]] = None,
+        metrics: Optional[tuple] = None,
     ) -> tuple[tuple, str]:
         dec = self.config.decimal_places
         bonus_str = f"{student.adjustment:+g}" if abs(student.adjustment) > 1e-9 else "-"
         status_text = student.week_display_text()
+        if metrics is not None:
+            total_val, scaled_val, at_risk, breakdown = metrics
+        else:
+            total_val = student.total_score
+            scaled_val = student.scaled_score
+            at_risk = student.is_at_risk()
+            breakdown = student.breakdown_text()
+
+        breakdown_display = f"! {breakdown}" if at_risk else breakdown
 
         if not student.is_week_marked():
-            tag = "unmarked"
+            tag = "unmarked_risk" if at_risk else "unmarked"
         elif self.config.get_status(status_text) is not None:
-            tag = f"status::{status_text}"
+            tag = f"status::{status_text}::risk" if at_risk else f"status::{status_text}"
         else:
             tag = "custom_numeric"
 
-        total_val, scaled_val = metrics if metrics is not None else (student.total_score, student.scaled_score)
         values = (
             student.student_id,
             student.display_name,
             student.gender,
             student.your_class,
             status_text,
+            breakdown_display,
             bonus_str,
             format_number(total_val, dec),
             format_number(scaled_val, dec),
@@ -427,7 +551,7 @@ class AttendanceGUI:
             self.tree.delete(item)
 
         cached_metrics = {
-            idx: (student.total_score, student.scaled_score)
+            idx: (student.total_score, student.scaled_score, student.is_at_risk(), student.breakdown_text())
             for idx, student in enumerate(self.students)
         }
         self.visible_indices = self._filtered_student_indices(cached_metrics=cached_metrics)
@@ -445,6 +569,8 @@ class AttendanceGUI:
             self.tree.focus(first_iid)
 
         self._update_summary_bar(cached_metrics=cached_metrics)
+        if hasattr(self, "term_grid"):
+            self.term_grid.refresh(self.students, self.visible_indices, self.config)
 
     def update_row(self, idx: int):
         if not self.tree.exists(str(idx)):
@@ -452,10 +578,13 @@ class AttendanceGUI:
         values, tag = self._row_values_and_tag(self.students[idx])
         self.tree.item(str(idx), values=values, tags=(tag,))
         self._update_summary_bar()
+        if hasattr(self, "term_grid"):
+            self.term_grid.refresh(self.students, self.visible_indices, self.config)
 
-    def _update_summary_bar(self, cached_metrics: Optional[dict[int, tuple[float, float]]] = None):
+    def _update_summary_bar(self, cached_metrics: Optional[dict[int, tuple]] = None):
         counts = {rule.name: 0 for rule in self.config.statuses}
         unmarked = 0
+        at_risk_count = 0
         scaled_sum = 0.0
         for idx in self.visible_indices:
             student = self.students[idx]
@@ -465,17 +594,62 @@ class AttendanceGUI:
                 st = student.week_status_text()
                 if st in counts:
                     counts[st] += 1
-            scaled_sum += cached_metrics[idx][1] if cached_metrics and idx in cached_metrics else student.scaled_score
+            if cached_metrics and idx in cached_metrics:
+                scaled_sum += cached_metrics[idx][1]
+                if cached_metrics[idx][2]:
+                    at_risk_count += 1
+            else:
+                scaled_sum += student.scaled_score
+                if student.is_at_risk():
+                    at_risk_count += 1
 
         avg_scaled = scaled_sum / len(self.visible_indices) if self.visible_indices else 0.0
         parts = [f"Showing {len(self.visible_indices)}/{len(self.students)}"]
         for name, cnt in counts.items():
             parts.append(f"{name}: {cnt}")
         parts.append(f"Unmarked: {unmarked}")
+        if self.config.absence_warning_limit is not None or self.config.min_passing_percent is not None:
+            parts.append(f"At Risk: {at_risk_count}")
         parts.append(
             f"Avg: {format_number(avg_scaled, self.config.decimal_places)} / {self.config.target_scale:g}pt"
         )
         self.summary_var.set("  |  ".join(parts))
+
+    def _push_undo(self, label: str):
+        snapshot = copy.deepcopy(self.students)
+        self._undo_stack.append((label, snapshot, self.dirty, self.current_week))
+        if len(self._undo_stack) > MAX_UNDO_STEPS:
+            self._undo_stack.pop(0)
+        self._update_undo_controls()
+
+    def _update_undo_controls(self):
+        has_undo = bool(self._undo_stack)
+        if hasattr(self, "undo_btn"):
+            if has_undo:
+                last_label = self._undo_stack[-1][0]
+                self.undo_btn.configure(state=tk.NORMAL, text=f"Undo ({last_label})")
+            else:
+                self.undo_btn.configure(state=tk.DISABLED, text="Undo")
+        if hasattr(self, "edit_menu"):
+            self.edit_menu.entryconfig(
+                0,
+                state=tk.NORMAL if has_undo else tk.DISABLED,
+                label=f"Undo {self._undo_stack[-1][0]}" if has_undo else "Undo",
+            )
+
+    def undo(self):
+        if not self._undo_stack:
+            return
+        _label, snapshot, prev_dirty, prev_week = self._undo_stack.pop()
+        self.students[:] = snapshot
+        for student in self.students:
+            student.set_config(self.config)
+        self.current_week = max(1, min(self.config.total_weeks, prev_week))
+        self.week_var.set(self.current_week)
+        self._refresh_class_filter()
+        self._update_undo_controls()
+        self._mark_dirty(prev_dirty)
+        self.load_week_data()
 
     def _mark_dirty(self, dirty: bool = True):
         self.dirty = dirty
@@ -487,11 +661,38 @@ class AttendanceGUI:
         self.root.title(f"Student Attendance Tracker - {basename}{star}")
         self.file_label_var.set(f"File: {basename}{star}  ({len(self.students)} students)")
 
+    def _on_tree_right_click(self, event):
+        row_id = self.tree.identify_row(event.y)
+        if not row_id:
+            return
+        self.tree.selection_set(row_id)
+        self.tree.focus(row_id)
+        idx = int(row_id)
+        student = self.students[idx]
+
+        self.row_context_menu.delete(0, tk.END)
+        self.row_context_menu.add_command(
+            label=f"{student.display_name} — Week {self.current_week}",
+            state=tk.DISABLED,
+        )
+        self.row_context_menu.add_separator()
+        for rule in self.config.statuses:
+            self.row_context_menu.add_command(
+                label=f"Mark {rule.name} ({rule.weight:g})",
+                command=lambda n=rule.name: self.set_status_for_selected(n),
+            )
+        self.row_context_menu.add_command(label="Clear Status", command=self.clear_selected_status)
+        self.row_context_menu.add_separator()
+        self.row_context_menu.add_command(label="Edit Student / Bonus...", command=self.edit_selected_student_dialog)
+        self.row_context_menu.add_command(label="Delete Student", command=self.delete_selected_student)
+        self.row_context_menu.tk_popup(event.x_root, event.y_root)
+
     def set_status_for_selected(self, status: str):
         selected = self.tree.selection()
         if not selected:
             return
         idx = int(selected[0])
+        self._push_undo(f"Mark {status}")
         self.students[idx].set_status(status)
         self.update_row(idx)
         self._mark_dirty(True)
@@ -502,6 +703,9 @@ class AttendanceGUI:
         if not selected:
             return
         idx = int(selected[0])
+        if not self.students[idx].is_week_marked():
+            return
+        self._push_undo("Clear Status")
         self.students[idx].clear_status()
         self.update_row(idx)
         self._mark_dirty(True)
@@ -511,6 +715,7 @@ class AttendanceGUI:
         if not selected:
             return
         idx = int(selected[0])
+        self._push_undo("Cycle Status")
         self.students[idx].cycle_status(direction)
         self.update_row(idx)
         self._mark_dirty(True)
@@ -535,16 +740,18 @@ class AttendanceGUI:
     def mark_visible_students(self, status_name: str, only_unmarked: bool = True):
         if self.config.get_status(status_name) is None:
             status_name = self._primary_positive_status()
-        changed = 0
-        for idx in self.visible_indices:
-            student = self.students[idx]
-            if only_unmarked and student.is_week_marked():
-                continue
-            student.set_status(status_name)
-            changed += 1
-        if changed:
-            self._mark_dirty(True)
-            self.refresh_table()
+        targets = [
+            idx
+            for idx in self.visible_indices
+            if not (only_unmarked and self.students[idx].is_week_marked())
+        ]
+        if not targets:
+            return
+        self._push_undo(f"Bulk {status_name}")
+        for idx in targets:
+            self.students[idx].set_status(status_name)
+        self._mark_dirty(True)
+        self.refresh_table()
 
     def add_student_dialog(self):
         existing_ids = {s.student_id for s in self.students}
@@ -554,6 +761,7 @@ class AttendanceGUI:
         dlg = StudentDialog(self.root, "Add Student", existing_ids, default_class=default_cls)
         if dlg.result is None:
             return
+        self._push_undo("Add Student")
         data = dlg.result
         new_student = Student(
             student_id=data["student_id"],
@@ -576,6 +784,68 @@ class AttendanceGUI:
             self.tree.selection_set(new_iid)
             self.tree.see(new_iid)
 
+    def paste_import_dialog(self):
+        existing_ids = {s.student_id for s in self.students}
+        default_cls = self.class_filter_var.get()
+        if default_cls == "All Classes":
+            default_cls = self.students[0].your_class if self.students else "Class A"
+        dlg = PasteRosterDialog(self.root, mode="append", existing_ids=existing_ids, default_class=default_cls)
+        if not dlg.result:
+            return
+        self._push_undo("Paste Students")
+        for item in dlg.result:
+            st = Student(
+                student_id=item["student_id"],
+                first_name=item["first_name"],
+                last_name=item["last_name"],
+                gender=item["gender"],
+                your_class=item["your_class"],
+                weeks_data={},
+                config=self.config,
+            )
+            st.set_active_week(self.current_week)
+            self.students.append(st)
+        self._mark_dirty(True)
+        self._refresh_class_filter()
+        self.refresh_table()
+
+    def new_roster_dialog(self):
+        if not self._confirm_discard_unsaved():
+            return
+        dlg = PasteRosterDialog(self.root, mode="new", default_class="Class A")
+        if dlg.result is None:
+            return
+        save_path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Choose Location for New Roster",
+            defaultextension=".csv",
+            initialfile="new_roster.csv",
+            filetypes=[("CSV File", "*.csv"), ("Excel Workbook", "*.xlsx")],
+        )
+        if not save_path:
+            return
+
+        new_students = [
+            Student(
+                student_id=item["student_id"],
+                first_name=item["first_name"],
+                last_name=item["last_name"],
+                gender=item["gender"],
+                your_class=item["your_class"],
+                weeks_data={},
+                config=self.config,
+            )
+            for item in dlg.result
+        ]
+        self.students = new_students
+        self.preserved_columns = []
+        self.csv_filename = save_path
+        self._undo_stack.clear()
+        self._update_undo_controls()
+        self._refresh_class_filter()
+        self.load_week_data()
+        self._mark_dirty(True)
+
     def edit_selected_student_dialog(self):
         selected = self.tree.selection()
         if not selected:
@@ -586,6 +856,7 @@ class AttendanceGUI:
         dlg = StudentDialog(self.root, "Edit Student & Bonus Score", existing_ids, student=student)
         if dlg.result is None:
             return
+        self._push_undo("Edit Student")
         data = dlg.result
         student.student_id = data["student_id"]
         student.first_name = data["first_name"]
@@ -611,6 +882,7 @@ class AttendanceGUI:
         )
         if not confirm:
             return
+        self._push_undo("Delete Student")
         del self.students[idx]
         self._mark_dirty(True)
         self._refresh_class_filter()
@@ -640,6 +912,8 @@ class AttendanceGUI:
         )
         if dlg.result is None:
             return
+        if dlg.status_renames or dlg.status_removed:
+            self._push_undo("Migrate Statuses")
         self.config = dlg.result
         migrate_student_statuses(self.students, dlg.status_renames, dlg.status_removed)
         for student in self.students:
@@ -692,6 +966,8 @@ class AttendanceGUI:
         self.students = students
         self.preserved_columns = preserved
         self.csv_filename = path
+        self._undo_stack.clear()
+        self._update_undo_controls()
         self.current_week = min(self.current_week, self.config.total_weeks)
         self.week_var.set(self.current_week)
         self._refresh_class_filter()
@@ -709,6 +985,29 @@ class AttendanceGUI:
         if not path:
             return
         self.save_data(target_path=path)
+
+    def export_html_report_dialog(self):
+        default_name = os.path.splitext(os.path.basename(self.csv_filename or "attendance"))[0] + "_report.html"
+        path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Export HTML Attendance Report",
+            defaultextension=".html",
+            initialfile=default_name,
+            filetypes=[("HTML Report", "*.html")],
+        )
+        if not path:
+            return
+        export_students = [self.students[idx] for idx in self.visible_indices] if self.visible_indices else self.students
+        try:
+            save_html_report(
+                path,
+                export_students,
+                self.config,
+                source_name=os.path.basename(self.csv_filename),
+            )
+            messagebox.showinfo("Report Exported", f"HTML attendance report saved to:\n{path}", parent=self.root)
+        except OSError as exc:
+            messagebox.showerror("Export Failed", f"Could not export HTML report: {exc}", parent=self.root)
 
     def save_data(self, target_path: Optional[str] = None) -> bool:
         config = getattr(self, "config", None) or ScoringConfig.default()
@@ -734,12 +1033,14 @@ class AttendanceGUI:
 
     def show_shortcuts_help(self):
         shortcuts = [
-            "Left / Right Arrow : Cycle status for selected student",
-            "1 - 9 / Numpad     : Assign status and move to next student",
-            "Delete / Backspace : Clear status (set back to Unmarked)",
-            "Double-Click Row   : Edit student details, Bonus (+/-), or Notes",
-            "Click Column Title : Sort students by that column",
-            "Ctrl + S           : Save attendance file",
-            "Ctrl + O           : Open another CSV or Excel file",
+            "Left / Right / Space : Cycle status for selected student",
+            "1 - 9 / Numpad       : Assign status and move to next student",
+            "Delete / Backspace   : Clear status (set back to Unmarked)",
+            "Right-Click Row      : Quick status / edit menu (both views)",
+            "Double-Click Row     : Edit student details, Bonus (+/-), or Notes",
+            "Click Column Title   : Sort students by that column",
+            "Ctrl + Z             : Undo last change",
+            "Ctrl + S             : Save attendance file",
+            "Ctrl + O             : Open another CSV or Excel file",
         ]
         messagebox.showinfo("Keyboard Shortcuts & Tips", "\n".join(shortcuts), parent=self.root)
