@@ -11,13 +11,13 @@ Copyright (c) 2026 Po Phearun. All rights reserved. See [COPYRIGHT](./COPYRIGHT)
   - Customize the target score scale (`10pt`, `15pt`, `20pt`, `100%`, or any positive number) and decimal precision (`0–3`).
   - Choose calculation mode: **All Weeks (Full Term)**, **Up to Current Week**, or **Marked Weeks Only**.
   - Set custom **Week Weights** (`0x` for holidays/excluded weeks, `1x` normal, `2x` double sessions, or custom multipliers).
-  - Apply one-click presets and persist settings automatically in `attendance_config.json`.
+  - Apply one-click presets and persist per-file rule profiles automatically in `attendance_config.json`.
 - **Flexible App & Data Workflow**:
-  - Configurable term length (`1–52` weeks; auto-expands when opening CSV/Excel files with more week columns).
+  - Configurable term length (`1–52` weeks; automatically aligns with opened CSV/Excel week columns).
   - Open and save both `.csv` and `.xlsx` files (`Open File...`, `Save`, `Save As...`).
   - Add, edit, and delete students directly in the GUI, with per-student **Bonus / Adjustment (`+/-`)** points and **Notes**.
   - Filter by **Class**, search live by **ID / Name**, sort by any column, and bulk-mark unmarked students.
-  - Keyboard shortcuts: `1–9` to assign status and advance, `Left`/`Right` to cycle status, `Delete` to clear, `Ctrl+S` to save, `Ctrl+O` to open.
+  - Keyboard shortcuts: `1–9` (or Numpad `1–9`) to assign status and advance, `Left`/`Right` to cycle status, `Delete`/`Backspace` to clear, `Ctrl+S` to save, `Ctrl+O` to open.
 
 ## Requirements
 

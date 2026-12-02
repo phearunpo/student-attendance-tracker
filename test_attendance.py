@@ -492,6 +492,101 @@ class EngineeringHardeningTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_dialog_validation_rejects_duplicate_id_and_non_finite_numbers(self):
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Tkinter display unavailable: {exc}")
+
+        try:
+            with patch.object(attendance.StudentDialog, "wait_window", return_value=None):
+                sdlg = attendance.StudentDialog(root, "Add Student", {"101"})
+                root.update_idletasks()
+                sdlg.id_var.set("101")
+                sdlg.first_var.set("Dup")
+                with patch.object(attendance.messagebox, "showwarning") as warn_mock:
+                    sdlg._on_save()
+                warn_mock.assert_called_once()
+                self.assertIsNone(sdlg.result)
+
+                sdlg.id_var.set("102")
+                sdlg.bonus_var.set("nan")
+                with patch.object(attendance.messagebox, "showwarning") as warn_mock:
+                    sdlg._on_save()
+                warn_mock.assert_called_once()
+                self.assertIsNone(sdlg.result)
+                sdlg.destroy()
+
+            cfg = attendance.ScoringConfig.default()
+            with patch.object(attendance.ScoreSettingsDialog, "wait_window", return_value=None):
+                dlg = attendance.ScoreSettingsDialog(root, cfg, current_week=1)
+                root.update_idletasks()
+                dlg.scale_var.set("inf")
+                with patch.object(attendance.messagebox, "showwarning") as warn_mock:
+                    dlg._on_apply()
+                warn_mock.assert_called_once()
+                self.assertIsNone(dlg.result)
+
+                dlg.scale_var.set("10")
+                dlg.custom_wk_weight_var.set("nan")
+                with patch.object(attendance.messagebox, "showwarning") as warn_mock:
+                    dlg._set_custom_week_weight()
+                warn_mock.assert_called_once()
+                dlg.destroy()
+        finally:
+            root.destroy()
+
+    def test_gui_sorting_search_clear_delete_and_hotkey_guard(self):
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Tkinter display unavailable: {exc}")
+
+        try:
+            config = attendance.ScoringConfig(total_weeks=4, target_scale=10.0)
+            students = [
+                attendance.Student("10", "Zara", "Chan", "Female", "A", {"Week 1": "Present"}, config=config),
+                attendance.Student("2", "Aaron", "Lim", "Male", "A", {"Week 1": "Absent"}, config=config),
+            ]
+            with tempfile.TemporaryDirectory() as directory:
+                csv_path = os.path.join(directory, "ui_actions.csv")
+                app = attendance.AttendanceGUI(root, students, csv_path, config=config)
+                root.update_idletasks()
+
+                # Numeric ID sorting puts "2" before "10"
+                app._sort_by_column("id")
+                self.assertEqual(app.tree.get_children(), ("1", "0"))
+
+                # Search filtering narrows rows
+                app.search_var.set("Zara")
+                app.refresh_table()
+                self.assertEqual(app.tree.get_children(), ("0",))
+
+                # Clear status sets marked cell back to Unmarked
+                app.tree.selection_set("0")
+                app.clear_selected_status()
+                self.assertFalse(students[0].is_week_marked(1))
+
+                # Typing in search entry suppresses number/cycle hotkeys
+                with patch.object(app, "_is_typing_in_input", return_value=True):
+                    app._on_number_hotkey(0)
+                    app._on_hotkey_cycle(1)
+                    app._on_hotkey_clear()
+                self.assertFalse(students[0].is_week_marked(1))
+
+                # Delete selected student removes row cleanly
+                app.search_var.set("")
+                app.refresh_table()
+                app.tree.selection_set("0")
+                with patch.object(attendance.messagebox, "askyesno", return_value=True):
+                    app.delete_selected_student()
+                self.assertEqual(len(app.students), 1)
+                self.assertEqual(app.students[0].student_id, "2")
+        finally:
+            root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

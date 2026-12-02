@@ -41,6 +41,7 @@ class AttendanceGUI:
         self.sort_reverse = False
         self.visible_indices: list[int] = []
         self.status_buttons: list[tk.Button] = []
+        self._search_after_id: Optional[str] = None
 
         self.root.geometry("1040x660")
         self.root.minsize(860, 540)
@@ -139,7 +140,7 @@ class AttendanceGUI:
         self.search_var = tk.StringVar()
         self.search_entry = ttk.Entry(bar2, textvariable=self.search_var, width=22)
         self.search_entry.pack(side=tk.LEFT)
-        self.search_var.trace_add("write", lambda *_args: self.refresh_table())
+        self.search_var.trace_add("write", self._schedule_search_refresh)
         ttk.Button(bar2, text="Clear", width=6, command=lambda: self.search_var.set("")).pack(side=tk.LEFT, padx=(4, 0))
 
         self.summary_var = tk.StringVar()
@@ -149,33 +150,41 @@ class AttendanceGUI:
 
         table_frame = ttk.Frame(self.root, padding=(10, 0, 10, 4))
         table_frame.pack(fill=tk.BOTH, expand=True)
+        table_frame.rowconfigure(0, weight=1)
+        table_frame.columnconfigure(0, weight=1)
 
         columns = ("id", "name", "gender", "class", "status", "bonus", "total", "score")
         self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse")
 
-        self.tree.column("id", width=75, anchor=tk.CENTER)
-        self.tree.column("name", width=220, anchor=tk.W)
-        self.tree.column("gender", width=75, anchor=tk.CENTER)
-        self.tree.column("class", width=110, anchor=tk.CENTER)
-        self.tree.column("status", width=120, anchor=tk.CENTER)
-        self.tree.column("bonus", width=70, anchor=tk.CENTER)
-        self.tree.column("total", width=105, anchor=tk.CENTER)
-        self.tree.column("score", width=115, anchor=tk.CENTER)
+        self.tree.column("id", width=75, minwidth=60, stretch=False, anchor=tk.CENTER)
+        self.tree.column("name", width=220, minwidth=150, stretch=True, anchor=tk.W)
+        self.tree.column("gender", width=75, minwidth=65, stretch=False, anchor=tk.CENTER)
+        self.tree.column("class", width=110, minwidth=80, stretch=False, anchor=tk.CENTER)
+        self.tree.column("status", width=120, minwidth=95, stretch=False, anchor=tk.CENTER)
+        self.tree.column("bonus", width=70, minwidth=55, stretch=False, anchor=tk.CENTER)
+        self.tree.column("total", width=105, minwidth=85, stretch=False, anchor=tk.CENTER)
+        self.tree.column("score", width=115, minwidth=95, stretch=False, anchor=tk.CENTER)
 
-        scrollbar = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscroll=scrollbar.set)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.tree.pack(fill=tk.BOTH, expand=True)
+        y_scrollbar = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree.yview)
+        x_scrollbar = ttk.Scrollbar(table_frame, orient=tk.HORIZONTAL, command=self.tree.xview)
+        self.tree.configure(yscrollcommand=y_scrollbar.set, xscrollcommand=x_scrollbar.set)
+        self.tree.grid(row=0, column=0, sticky=tk.NSEW)
+        y_scrollbar.grid(row=0, column=1, sticky=tk.NS)
+        x_scrollbar.grid(row=1, column=0, sticky=tk.EW)
 
         self.tree.bind("<Double-1>", lambda _e: self.edit_selected_student_dialog())
 
         self.root.bind("<Left>", lambda _e: self._on_hotkey_cycle(-1))
         self.root.bind("<Right>", lambda _e: self._on_hotkey_cycle(1))
         self.root.bind("<Delete>", lambda _e: self._on_hotkey_clear())
+        self.root.bind("<BackSpace>", lambda _e: self._on_hotkey_clear())
         self.root.bind("<Control-s>", lambda _e: self.save_data())
+        self.root.bind("<Control-S>", lambda _e: self.save_data())
         self.root.bind("<Control-o>", lambda _e: self.open_file_dialog())
+        self.root.bind("<Control-O>", lambda _e: self.open_file_dialog())
         for num in range(1, 10):
             self.root.bind(f"<Key-{num}>", lambda _e, idx=num - 1: self._on_number_hotkey(idx))
+            self.root.bind(f"<KP_{num}>", lambda _e, idx=num - 1: self._on_number_hotkey(idx))
 
         bottom_outer = ttk.Frame(self.root, padding=(10, 6, 10, 10))
         bottom_outer.pack(fill=tk.X)
@@ -205,6 +214,15 @@ class AttendanceGUI:
             command=self.save_data,
         )
         self.save_btn.pack(side=tk.LEFT, padx=(8, 0))
+
+    def _schedule_search_refresh(self, *_args):
+        if self._search_after_id is not None:
+            self.root.after_cancel(self._search_after_id)
+        self._search_after_id = self.root.after(80, self._run_debounced_search)
+
+    def _run_debounced_search(self):
+        self._search_after_id = None
+        self.refresh_table()
 
     def _is_typing_in_input(self) -> bool:
         focused = self.root.focus_get()
@@ -318,7 +336,7 @@ class AttendanceGUI:
         self._apply_tree_headers_and_tags()
         self.refresh_table()
 
-    def _filtered_student_indices(self) -> list[int]:
+    def _filtered_student_indices(self, cached_metrics: Optional[dict[int, tuple[float, float]]] = None) -> list[int]:
         class_filter = self.class_filter_var.get()
         query = self.search_var.get().strip().lower()
         matched = []
@@ -332,11 +350,18 @@ class AttendanceGUI:
             matched.append(idx)
 
         if self.sort_column:
-            matched.sort(key=lambda idx: self._sort_key(self.students[idx], self.sort_column), reverse=self.sort_reverse)
+            matched.sort(
+                key=lambda idx: self._sort_key(
+                    self.students[idx],
+                    self.sort_column,
+                    cached_metrics.get(idx) if cached_metrics else None,
+                ),
+                reverse=self.sort_reverse,
+            )
         return matched
 
     @staticmethod
-    def _sort_key(student: Student, column: str):
+    def _sort_key(student: Student, column: str, metrics: Optional[tuple[float, float]] = None):
         if column == "id":
             sid = student.student_id
             return (0, int(sid)) if sid.isdigit() else (1, sid.lower())
@@ -351,9 +376,9 @@ class AttendanceGUI:
         if column == "bonus":
             return student.adjustment
         if column == "total":
-            return student.total_score
+            return metrics[0] if metrics is not None else student.total_score
         if column == "score":
-            return student.scaled_score
+            return metrics[1] if metrics is not None else student.scaled_score
         return student.student_id
 
     def _sort_by_column(self, column: str):
@@ -365,7 +390,11 @@ class AttendanceGUI:
         self._apply_tree_headers_and_tags()
         self.refresh_table()
 
-    def _row_values_and_tag(self, student: Student) -> tuple[tuple, str]:
+    def _row_values_and_tag(
+        self,
+        student: Student,
+        metrics: Optional[tuple[float, float]] = None,
+    ) -> tuple[tuple, str]:
         dec = self.config.decimal_places
         bonus_str = f"{student.adjustment:+g}" if abs(student.adjustment) > 1e-9 else "-"
         status_text = student.week_display_text()
@@ -377,6 +406,7 @@ class AttendanceGUI:
         else:
             tag = "custom_numeric"
 
+        total_val, scaled_val = metrics if metrics is not None else (student.total_score, student.scaled_score)
         values = (
             student.student_id,
             student.display_name,
@@ -384,8 +414,8 @@ class AttendanceGUI:
             student.your_class,
             status_text,
             bonus_str,
-            format_number(student.total_score, dec),
-            format_number(student.scaled_score, dec),
+            format_number(total_val, dec),
+            format_number(scaled_val, dec),
         )
         return values, tag
 
@@ -396,10 +426,14 @@ class AttendanceGUI:
         for item in self.tree.get_children():
             self.tree.delete(item)
 
-        self.visible_indices = self._filtered_student_indices()
+        cached_metrics = {
+            idx: (student.total_score, student.scaled_score)
+            for idx, student in enumerate(self.students)
+        }
+        self.visible_indices = self._filtered_student_indices(cached_metrics=cached_metrics)
         for idx in self.visible_indices:
             student = self.students[idx]
-            values, tag = self._row_values_and_tag(student)
+            values, tag = self._row_values_and_tag(student, metrics=cached_metrics[idx])
             self.tree.insert("", tk.END, iid=str(idx), values=values, tags=(tag,))
 
         if selected_iid and self.tree.exists(selected_iid):
@@ -410,7 +444,7 @@ class AttendanceGUI:
             self.tree.selection_set(first_iid)
             self.tree.focus(first_iid)
 
-        self._update_summary_bar()
+        self._update_summary_bar(cached_metrics=cached_metrics)
 
     def update_row(self, idx: int):
         if not self.tree.exists(str(idx)):
@@ -419,24 +453,22 @@ class AttendanceGUI:
         self.tree.item(str(idx), values=values, tags=(tag,))
         self._update_summary_bar()
 
-    def _update_summary_bar(self):
-        visible_students = [self.students[idx] for idx in self.visible_indices]
+    def _update_summary_bar(self, cached_metrics: Optional[dict[int, tuple[float, float]]] = None):
         counts = {rule.name: 0 for rule in self.config.statuses}
         unmarked = 0
-        for student in visible_students:
+        scaled_sum = 0.0
+        for idx in self.visible_indices:
+            student = self.students[idx]
             if not student.is_week_marked():
                 unmarked += 1
             else:
                 st = student.week_status_text()
                 if st in counts:
                     counts[st] += 1
+            scaled_sum += cached_metrics[idx][1] if cached_metrics and idx in cached_metrics else student.scaled_score
 
-        avg_scaled = (
-            sum(s.scaled_score for s in visible_students) / len(visible_students)
-            if visible_students
-            else 0.0
-        )
-        parts = [f"Showing {len(visible_students)}/{len(self.students)}"]
+        avg_scaled = scaled_sum / len(self.visible_indices) if self.visible_indices else 0.0
+        parts = [f"Showing {len(self.visible_indices)}/{len(self.students)}"]
         for name, cnt in counts.items():
             parts.append(f"{name}: {cnt}")
         parts.append(f"Unmarked: {unmarked}")
@@ -695,13 +727,16 @@ class AttendanceGUI:
 
     def _on_close(self):
         if self._confirm_discard_unsaved():
+            if self._search_after_id is not None:
+                self.root.after_cancel(self._search_after_id)
+                self._search_after_id = None
             self.root.destroy()
 
     def show_shortcuts_help(self):
         shortcuts = [
             "Left / Right Arrow : Cycle status for selected student",
-            "1 - 9 Keys         : Assign status and move to next student",
-            "Delete             : Clear status (set back to Unmarked)",
+            "1 - 9 / Numpad     : Assign status and move to next student",
+            "Delete / Backspace : Clear status (set back to Unmarked)",
             "Double-Click Row   : Edit student details, Bonus (+/-), or Notes",
             "Click Column Title : Sort students by that column",
             "Ctrl + S           : Save attendance file",
