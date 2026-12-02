@@ -23,6 +23,7 @@ from .storage import (
 )
 from .ui import (
     AttendanceGUI,
+    ExcelSheetFrame,
     PasteRosterDialog,
     ScoreSettingsDialog,
     StudentDialog,
@@ -36,6 +37,7 @@ __all__ = [
     "CONFIG_FILENAME",
     "CSV_COLUMNS",
     "DEFAULT_TOTAL_WEEKS",
+    "ExcelSheetFrame",
     "MAX_WEEKS",
     "MIN_WEEKS",
     "PasteRosterDialog",

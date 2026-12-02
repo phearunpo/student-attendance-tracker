@@ -10,17 +10,17 @@ from ..models import Student
 from ..reports import save_html_report
 from ..scoring import ScoringConfig, format_number, pastel_tint
 from ..storage import load_students_with_meta, migrate_student_statuses, save_students_to_file
+from .excel_sheet import ExcelSheetFrame
 from .roster_dialog import PasteRosterDialog
 from .score_dialog import ScoreSettingsDialog
 from .student_dialog import StudentDialog
-from .term_grid import TermGridFrame
 from .theme import apply_app_styles, make_action_button
 
 MAX_UNDO_STEPS = 50
 
 
 class AttendanceGUI:
-    """Main Tkinter desktop window for tracking attendance and customizable scores."""
+    """Main Tkinter desktop window with an Excel-style attendance sheet and customizable scoring."""
 
     def __init__(
         self,
@@ -50,7 +50,7 @@ class AttendanceGUI:
         self._search_after_id: Optional[str] = None
         self._undo_stack: list[tuple[str, list[Student], bool, int]] = []
 
-        self.root.geometry("1120x700")
+        self.root.geometry("1160x700")
         self.root.minsize(900, 560)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -109,25 +109,25 @@ class AttendanceGUI:
         self.root.config(menu=menubar)
 
     def setup_ui(self):
-        # Row 1: File & Settings bar
-        bar1 = ttk.Frame(self.root, padding=(10, 8, 10, 4))
+        # Row 1: Compact File & Settings bar
+        bar1 = ttk.Frame(self.root, padding=(10, 6, 10, 3))
         bar1.pack(fill=tk.X)
 
         self.file_label_var = tk.StringVar()
-        ttk.Label(bar1, textvariable=self.file_label_var, font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT)
+        ttk.Label(bar1, textvariable=self.file_label_var, font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
 
-        ttk.Button(bar1, text="Customize Score & Rules", command=self.open_score_settings).pack(side=tk.RIGHT, padx=(6, 0))
-        ttk.Button(bar1, text="Export Report", command=self.export_html_report_dialog).pack(side=tk.RIGHT, padx=(6, 0))
-        ttk.Button(bar1, text="Save As...", command=self.save_as_dialog).pack(side=tk.RIGHT, padx=(6, 0))
-        ttk.Button(bar1, text="Open File...", command=self.open_file_dialog).pack(side=tk.RIGHT, padx=(6, 0))
-        ttk.Button(bar1, text="New Roster", command=self.new_roster_dialog).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(bar1, text="Score Rules", style="Compact.TButton", command=self.open_score_settings).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(bar1, text="Report", style="Compact.TButton", command=self.export_html_report_dialog).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(bar1, text="Save As", style="Compact.TButton", command=self.save_as_dialog).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(bar1, text="Open", style="Compact.TButton", command=self.open_file_dialog).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(bar1, text="New", style="Compact.TButton", command=self.new_roster_dialog).pack(side=tk.RIGHT, padx=(4, 0))
 
-        # Row 2: Week selector, filters, search
-        bar2 = ttk.Frame(self.root, padding=(10, 4, 10, 4))
+        # Row 2: Week selector, filters, search, display options
+        bar2 = ttk.Frame(self.root, padding=(10, 3, 10, 3))
         bar2.pack(fill=tk.X)
 
-        ttk.Label(bar2, text="Week:", font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(bar2, text="<", width=3, command=lambda: self._step_week(-1, focus_tree=True)).pack(side=tk.LEFT)
+        ttk.Label(bar2, text="Week:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT, padx=(0, 3))
+        ttk.Button(bar2, text="<", width=2, style="Compact.TButton", command=lambda: self._step_week(-1, focus_view=True)).pack(side=tk.LEFT)
 
         self.week_var = tk.IntVar(value=1)
         self.week_spinbox = ttk.Spinbox(
@@ -136,67 +136,87 @@ class AttendanceGUI:
             to=self.config.total_weeks,
             textvariable=self.week_var,
             width=4,
-            font=("Segoe UI", 10),
+            font=("Segoe UI", 9),
             command=self.load_week_data,
         )
-        self.week_spinbox.pack(side=tk.LEFT, padx=4)
+        self.week_spinbox.pack(side=tk.LEFT, padx=3)
         self.week_spinbox.bind("<Return>", lambda _e: self._apply_week_from_spinbox())
         self.week_spinbox.bind("<FocusOut>", lambda _e: self.load_week_data())
 
-        ttk.Button(bar2, text=">", width=3, command=lambda: self._step_week(1, focus_tree=True)).pack(side=tk.LEFT)
+        ttk.Button(bar2, text=">", width=2, style="Compact.TButton", command=lambda: self._step_week(1, focus_view=True)).pack(side=tk.LEFT)
 
         self.week_info_var = tk.StringVar()
-        ttk.Label(bar2, textvariable=self.week_info_var, foreground="#455A64").pack(side=tk.LEFT, padx=(8, 14))
+        ttk.Label(bar2, textvariable=self.week_info_var, foreground="#455A64", font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(6, 12))
 
-        ttk.Label(bar2, text="Class:").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Label(bar2, text="Class:", font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 3))
         self.class_filter_var = tk.StringVar(value="All Classes")
-        self.class_combo = ttk.Combobox(bar2, textvariable=self.class_filter_var, state="readonly", width=15)
-        self.class_combo.pack(side=tk.LEFT, padx=(0, 12))
+        self.class_combo = ttk.Combobox(bar2, textvariable=self.class_filter_var, state="readonly", width=14, font=("Segoe UI", 9))
+        self.class_combo.pack(side=tk.LEFT, padx=(0, 10))
         self.class_combo.bind("<<ComboboxSelected>>", self._on_class_filter_changed)
 
-        ttk.Label(bar2, text="Search:").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Label(bar2, text="Search:", font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 3))
         self.search_var = tk.StringVar()
-        self.search_entry = ttk.Entry(bar2, textvariable=self.search_var, width=20)
+        self.search_entry = ttk.Entry(bar2, textvariable=self.search_var, width=18, font=("Segoe UI", 9))
         self.search_entry.pack(side=tk.LEFT)
         self.search_var.trace_add("write", self._schedule_search_refresh)
         self.search_entry.bind("<Return>", self._on_search_return)
-        ttk.Button(bar2, text="Clear", width=6, command=self._clear_search).pack(side=tk.LEFT, padx=(4, 12))
+        ttk.Button(bar2, text="Clear", width=5, style="Compact.TButton", command=self._clear_search).pack(side=tk.LEFT, padx=(3, 10))
 
         self.at_risk_only_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             bar2,
-            text="At Risk Only",
+            text="At Risk",
             variable=self.at_risk_only_var,
-            command=self._on_at_risk_filter_changed,
+            command=self._on_filter_toggled,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        self.full_text_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            bar2,
+            text="Full Text",
+            variable=self.full_text_var,
+            command=self._on_full_text_toggled,
         ).pack(side=tk.LEFT)
 
-        # Row 3: Roster & Quick Actions toolbar
-        bar3 = ttk.Frame(self.root, padding=(10, 2, 10, 4))
+        # Row 3: Compact Roster & Quick Actions toolbar
+        bar3 = ttk.Frame(self.root, padding=(10, 2, 10, 3))
         bar3.pack(fill=tk.X)
 
-        ttk.Button(bar3, text="+ Add Student", command=self.add_student_dialog).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(bar3, text="Quick Paste", command=self.paste_import_dialog).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(bar3, text="Edit / Bonus", command=self.edit_selected_student_dialog).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(bar3, text="Delete", command=self.delete_selected_student).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(bar3, text="Clear Status", command=self.clear_selected_status).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(bar3, text="+ Student", style="Compact.TButton", command=self.add_student_dialog).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(bar3, text="Paste", style="Compact.TButton", command=self.paste_import_dialog).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(bar3, text="Edit", style="Compact.TButton", command=self.edit_selected_student_dialog).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(bar3, text="Delete", style="Compact.TButton", command=self.delete_selected_student).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(bar3, text="Clear Cell", style="Compact.TButton", command=self.clear_selected_status).pack(side=tk.LEFT, padx=(0, 4))
         self.mark_unmarked_btn = ttk.Button(
             bar3,
-            text="Mark Unmarked Present",
+            text="Mark Unmarked",
+            style="Compact.TButton",
             command=lambda: self.mark_visible_students(self._primary_positive_status(), only_unmarked=True),
         )
-        self.mark_unmarked_btn.pack(side=tk.LEFT, padx=(0, 6))
-        self.undo_btn = ttk.Button(bar3, text="Undo", command=self.undo, state=tk.DISABLED)
+        self.mark_unmarked_btn.pack(side=tk.LEFT, padx=(0, 4))
+        self.undo_btn = ttk.Button(bar3, text="Undo", style="Compact.TButton", command=self.undo, state=tk.DISABLED)
         self.undo_btn.pack(side=tk.RIGHT)
 
         # Summary Bar
         self.summary_var = tk.StringVar()
-        summary_frame = ttk.Frame(self.root, padding=(12, 2, 12, 4))
+        summary_frame = ttk.Frame(self.root, padding=(12, 2, 12, 3))
         summary_frame.pack(fill=tk.X)
-        ttk.Label(summary_frame, textvariable=self.summary_var, foreground="#37474F").pack(anchor=tk.W)
+        ttk.Label(summary_frame, textvariable=self.summary_var, foreground="#37474F", font=("Segoe UI", 9)).pack(anchor=tk.W)
 
-        # Main Tabbed Area (Weekly Roll Call + Term Grid)
+        # Main Tabbed Area (Excel Sheet View first, Weekly Roll Call second)
         self.notebook = ttk.Notebook(self.root)
         self.notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 4))
+
+        self.sheet = ExcelSheetFrame(
+            self.notebook,
+            on_select_cell=self._on_sheet_select_cell,
+            on_cycle_cell=self._on_sheet_cycle_cell,
+            on_edit_student=self._on_sheet_edit_student,
+            on_context_menu=self._on_sheet_context_menu,
+            on_sort_column=self._sort_by_column,
+            on_select_week=self._select_week_from_sheet,
+        )
+        self.notebook.add(self.sheet, text="Attendance Sheet (Excel)")
 
         roll_tab = ttk.Frame(self.notebook)
         self.notebook.add(roll_tab, text="Weekly Roll Call")
@@ -223,16 +243,10 @@ class AttendanceGUI:
         y_scrollbar.grid(row=0, column=1, sticky=tk.NS)
         x_scrollbar.grid(row=1, column=0, sticky=tk.EW)
 
-        self.term_grid = TermGridFrame(
-            self.notebook,
-            on_set_cell_status=self._on_grid_cell_status,
-            on_jump_to_week=self._jump_to_week,
-        )
-        self.notebook.add(self.term_grid, text="Term Grid (All Weeks)")
-
         self.row_context_menu = tk.Menu(self.root, tearoff=0)
         self.tree.bind("<Double-1>", lambda _e: self.edit_selected_student_dialog())
         self.tree.bind("<Button-3>", self._on_tree_right_click)
+        self.notebook.bind("<<NotebookTabChanged>>", lambda _e: self._focus_active_view())
 
         # Keyboard shortcuts (guarded against text input focus)
         self.root.bind("<Left>", lambda _e: self._on_hotkey_cycle(-1))
@@ -250,36 +264,51 @@ class AttendanceGUI:
             self.root.bind(f"<Key-{num}>", lambda _e, idx=num - 1: self._on_number_hotkey(idx))
             self.root.bind(f"<KP_{num}>", lambda _e, idx=num - 1: self._on_number_hotkey(idx))
 
-        # Bottom Controls: Overflow-proof Status Buttons + Save
-        bottom_outer = ttk.Frame(self.root, padding=(10, 6, 10, 10))
+        # Bottom Controls: Compact Status Buttons + Save
+        bottom_outer = ttk.Frame(self.root, padding=(10, 4, 10, 8))
         bottom_outer.pack(fill=tk.X)
 
         self.status_buttons_frame = ttk.Frame(bottom_outer)
         self.status_buttons_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         save_wrap = ttk.Frame(bottom_outer)
-        save_wrap.pack(side=tk.RIGHT, anchor=tk.S, padx=(10, 0))
-        self.save_btn = make_action_button(save_wrap, "Save", "#1976D2", self.save_data, padx=18, pady=6)
+        save_wrap.pack(side=tk.RIGHT, anchor=tk.S, padx=(8, 0))
+        self.save_btn = make_action_button(save_wrap, "Save", "#1976D2", self.save_data, padx=14, pady=3)
         self.save_btn.pack()
+
+    def _focus_active_view(self):
+        try:
+            current_tab = self.notebook.index("current")
+        except tk.TclError:
+            current_tab = 0
+        if current_tab == 0:
+            self.sheet.body_canvas.focus_set()
+        else:
+            self.tree.focus_set()
 
     def _apply_week_from_spinbox(self):
         self.load_week_data()
-        self.tree.focus_set()
+        self._focus_active_view()
 
     def _on_class_filter_changed(self, _event=None):
         self.refresh_table()
-        self.tree.focus_set()
+        self._focus_active_view()
 
-    def _on_at_risk_filter_changed(self):
+    def _on_filter_toggled(self):
         self.refresh_table()
-        self.tree.focus_set()
+        self._focus_active_view()
+
+    def _on_full_text_toggled(self):
+        self.sheet.set_show_full_text(self.full_text_var.get())
+        self.refresh_table()
+        self._focus_active_view()
 
     def _on_search_return(self, _event=None):
         if self._search_after_id is not None:
             self.root.after_cancel(self._search_after_id)
             self._search_after_id = None
         self.refresh_table()
-        self.tree.focus_set()
+        self._focus_active_view()
 
     def _clear_search(self):
         self.search_var.set("")
@@ -287,7 +316,7 @@ class AttendanceGUI:
             self.root.after_cancel(self._search_after_id)
             self._search_after_id = None
         self.refresh_table()
-        self.tree.focus_set()
+        self._focus_active_view()
 
     def _schedule_search_refresh(self, *_args):
         if self._search_after_id is not None:
@@ -333,19 +362,19 @@ class AttendanceGUI:
 
         max_per_row = 5
         for idx, rule in enumerate(self.config.statuses):
-            shortcut = f"[{idx + 1}] " if idx < 9 else ""
+            shortcut = f"{idx + 1} " if idx < 9 else ""
             label = f"{shortcut}{rule.name} ({rule.weight:g})"
             btn = make_action_button(
                 self.status_buttons_frame,
                 text=label,
                 bg=rule.color,
                 command=lambda name=rule.name: self.set_status_for_selected(name),
-                padx=12,
-                pady=5,
+                padx=8,
+                pady=3,
             )
             r = idx // max_per_row
             c = idx % max_per_row
-            btn.grid(row=r, column=c, padx=(0, 6), pady=(0, 4 if len(self.config.statuses) > max_per_row else 0), sticky=tk.W)
+            btn.grid(row=r, column=c, padx=(0, 5), pady=(0, 3 if len(self.config.statuses) > max_per_row else 0), sticky=tk.W)
             self.status_buttons.append(btn)
 
         if hasattr(self, "mark_unmarked_btn"):
@@ -392,25 +421,55 @@ class AttendanceGUI:
         if current not in options:
             self.class_filter_var.set("All Classes")
 
-    def _step_week(self, delta: int, focus_tree: bool = False):
+    def _step_week(self, delta: int, focus_view: bool = False):
         new_week = max(1, min(self.config.total_weeks, self.current_week + delta))
         if new_week != self.current_week:
             self.week_var.set(new_week)
             self.load_week_data()
-        if focus_tree:
-            self.tree.focus_set()
+        if focus_view:
+            self._focus_active_view()
 
-    def _jump_to_week(self, week_num: int):
+    def _select_week_from_sheet(self, week_num: int):
         wk = max(1, min(self.config.total_weeks, int(week_num)))
-        self.week_var.set(wk)
+        if wk != self.current_week:
+            self.week_var.set(wk)
+            self.load_week_data()
+
+    def _on_sheet_select_cell(self, student_idx: int, week_num: Optional[int]):
+        if self.tree.exists(str(student_idx)):
+            self.tree.selection_set(str(student_idx))
+            self.tree.focus(str(student_idx))
+        if week_num is not None and week_num != self.current_week:
+            self.week_var.set(week_num)
+            self.load_week_data()
+
+    def _on_sheet_cycle_cell(self, student_idx: int, week_num: int):
+        if not (0 <= student_idx < len(self.students)):
+            return
+        self._push_undo("Cycle Cell")
+        if week_num != self.current_week:
+            self.current_week = week_num
+            self.week_var.set(week_num)
+            for s in self.students:
+                s.set_active_week(week_num)
+        self.students[student_idx].cycle_status(1)
+        self._mark_dirty(True)
         self.load_week_data()
-        self.notebook.select(0)
-        self.tree.focus_set()
+
+    def _on_sheet_edit_student(self, student_idx: int):
+        if self.tree.exists(str(student_idx)):
+            self.tree.selection_set(str(student_idx))
+            self.tree.focus(str(student_idx))
+            self.edit_selected_student_dialog()
+
+    def _on_sheet_context_menu(self, event, student_idx: int, week_num: Optional[int]):
+        target_week = week_num if week_num is not None else self.current_week
+        self._show_row_context_menu(event, student_idx, target_week)
 
     def _on_grid_cell_status(self, student_idx: int, week_num: int, status_name: Optional[str]):
         if not (0 <= student_idx < len(self.students)):
             return
-        self._push_undo("Edit Term Grid cell")
+        self._push_undo("Edit Sheet Cell")
         student = self.students[student_idx]
         if status_name is None:
             student.clear_status(week_num=week_num)
@@ -434,11 +493,11 @@ class AttendanceGUI:
 
         wk_weight = self.config.week_weight(self.current_week)
         if math.isclose(wk_weight, 0.0, abs_tol=1e-9):
-            wk_desc = f"of {self.config.total_weeks}  |  Holiday / Excluded (0x)"
+            wk_desc = f"of {self.config.total_weeks}  |  Holiday (0x)"
         elif math.isclose(wk_weight, 1.0, abs_tol=1e-9):
             wk_desc = f"of {self.config.total_weeks}"
         else:
-            wk_desc = f"of {self.config.total_weeks}  |  Weight: {wk_weight:g}x"
+            wk_desc = f"of {self.config.total_weeks}  |  {wk_weight:g}x"
         self.week_info_var.set(wk_desc)
 
         self._apply_tree_headers_and_tags()
@@ -560,17 +619,27 @@ class AttendanceGUI:
             values, tag = self._row_values_and_tag(student, metrics=cached_metrics[idx])
             self.tree.insert("", tk.END, iid=str(idx), values=values, tags=(tag,))
 
+        active_idx: Optional[int] = None
         if selected_iid and self.tree.exists(selected_iid):
             self.tree.selection_set(selected_iid)
             self.tree.focus(selected_iid)
+            active_idx = int(selected_iid)
         elif self.visible_indices:
             first_iid = str(self.visible_indices[0])
             self.tree.selection_set(first_iid)
             self.tree.focus(first_iid)
+            active_idx = self.visible_indices[0]
 
         self._update_summary_bar(cached_metrics=cached_metrics)
-        if hasattr(self, "term_grid"):
-            self.term_grid.refresh(self.students, self.visible_indices, self.config)
+        self.sheet.refresh(
+            self.students,
+            self.visible_indices,
+            self.config,
+            active_week=self.current_week,
+            sort_column=self.sort_column,
+            sort_reverse=self.sort_reverse,
+            selected_student_idx=active_idx,
+        )
 
     def update_row(self, idx: int):
         if not self.tree.exists(str(idx)):
@@ -578,8 +647,15 @@ class AttendanceGUI:
         values, tag = self._row_values_and_tag(self.students[idx])
         self.tree.item(str(idx), values=values, tags=(tag,))
         self._update_summary_bar()
-        if hasattr(self, "term_grid"):
-            self.term_grid.refresh(self.students, self.visible_indices, self.config)
+        self.sheet.refresh(
+            self.students,
+            self.visible_indices,
+            self.config,
+            active_week=self.current_week,
+            sort_column=self.sort_column,
+            sort_reverse=self.sort_reverse,
+            selected_student_idx=idx,
+        )
 
     def _update_summary_bar(self, cached_metrics: Optional[dict[int, tuple]] = None):
         counts = {rule.name: 0 for rule in self.config.statuses}
@@ -661,31 +737,35 @@ class AttendanceGUI:
         self.root.title(f"Student Attendance Tracker - {basename}{star}")
         self.file_label_var.set(f"File: {basename}{star}  ({len(self.students)} students)")
 
-    def _on_tree_right_click(self, event):
-        row_id = self.tree.identify_row(event.y)
-        if not row_id:
-            return
-        self.tree.selection_set(row_id)
-        self.tree.focus(row_id)
-        idx = int(row_id)
+    def _show_row_context_menu(self, event, idx: int, week_num: int):
         student = self.students[idx]
-
         self.row_context_menu.delete(0, tk.END)
         self.row_context_menu.add_command(
-            label=f"{student.display_name} — Week {self.current_week}",
+            label=f"{student.display_name} — Week {week_num}",
             state=tk.DISABLED,
         )
         self.row_context_menu.add_separator()
         for rule in self.config.statuses:
             self.row_context_menu.add_command(
                 label=f"Mark {rule.name} ({rule.weight:g})",
-                command=lambda n=rule.name: self.set_status_for_selected(n),
+                command=lambda s=idx, w=week_num, n=rule.name: self._on_grid_cell_status(s, w, n),
             )
-        self.row_context_menu.add_command(label="Clear Status", command=self.clear_selected_status)
+        self.row_context_menu.add_command(
+            label="Clear Status",
+            command=lambda s=idx, w=week_num: self._on_grid_cell_status(s, w, None),
+        )
         self.row_context_menu.add_separator()
         self.row_context_menu.add_command(label="Edit Student / Bonus...", command=self.edit_selected_student_dialog)
         self.row_context_menu.add_command(label="Delete Student", command=self.delete_selected_student)
         self.row_context_menu.tk_popup(event.x_root, event.y_root)
+
+    def _on_tree_right_click(self, event):
+        row_id = self.tree.identify_row(event.y)
+        if not row_id:
+            return
+        self.tree.selection_set(row_id)
+        self.tree.focus(row_id)
+        self._show_row_context_menu(event, int(row_id), self.current_week)
 
     def set_status_for_selected(self, status: str):
         selected = self.tree.selection()
@@ -736,6 +816,7 @@ class AttendanceGUI:
             self.tree.selection_set(next_iid)
             self.tree.focus(next_iid)
             self.tree.see(next_iid)
+            self.sheet.set_selected_cell(int(next_iid), self.current_week)
 
     def mark_visible_students(self, status_name: str, only_unmarked: bool = True):
         if self.config.get_status(status_name) is None:
@@ -783,6 +864,7 @@ class AttendanceGUI:
         if self.tree.exists(new_iid):
             self.tree.selection_set(new_iid)
             self.tree.see(new_iid)
+            self.sheet.set_selected_cell(len(self.students) - 1, self.current_week)
 
     def paste_import_dialog(self):
         existing_ids = {s.student_id for s in self.students}
@@ -1033,14 +1115,15 @@ class AttendanceGUI:
 
     def show_shortcuts_help(self):
         shortcuts = [
-            "Left / Right / Space : Cycle status for selected student",
-            "1 - 9 / Numpad       : Assign status and move to next student",
+            "Click Any Sheet Cell : Select student & week directly",
+            "Left / Right / Space : Cycle status for selected cell",
+            "1 - 9 / Numpad       : Assign status and move down one row",
+            "Tab / Shift+Tab      : Move across week columns in sheet",
             "Delete / Backspace   : Clear status (set back to Unmarked)",
-            "Right-Click Row      : Quick status / edit menu (both views)",
-            "Double-Click Row     : Edit student details, Bonus (+/-), or Notes",
-            "Click Column Title   : Sort students by that column",
+            "Right-Click Cell/Row : Quick status / edit menu",
+            "Double-Click Week    : Cycle cell status in sheet",
+            "Double-Click Name    : Edit student details, Bonus (+/-), or Notes",
             "Ctrl + Z             : Undo last change",
-            "Ctrl + S             : Save attendance file",
-            "Ctrl + O             : Open another CSV or Excel file",
+            "Ctrl + S / Ctrl + O  : Save / Open attendance file",
         ]
         messagebox.showinfo("Keyboard Shortcuts & Tips", "\n".join(shortcuts), parent=self.root)

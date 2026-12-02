@@ -741,21 +741,29 @@ class EngineeringHardeningTests(unittest.TestCase):
                 app.at_risk_only_var.set(False)
                 app.refresh_table()
 
-                # Grid edit updates both Roll Call and Term Grid, and Undo restores it
+                # Sheet edit updates both Roll Call and Excel Sheet, and Undo restores it
                 app._on_grid_cell_status(1, 2, "Late")
                 self.assertEqual(students[1].week_status_text(2), "Late")
-                self.assertEqual(app.term_grid.tree.item("1", "values")[4], "L")
+                self.assertEqual(app.sheet.get_cell_value(1, "w2"), "L")
+
+                # Full Text toggle switches Excel cell text between code and full name
+                app.full_text_var.set(True)
+                app._on_full_text_toggled()
+                self.assertEqual(app.sheet.get_cell_value(1, "w2"), "Late")
+                app.full_text_var.set(False)
+                app._on_full_text_toggled()
+                self.assertEqual(app.sheet.get_cell_value(1, "w2"), "L")
 
                 app.undo()
                 self.assertFalse(app.students[1].is_week_marked(2))
-                self.assertEqual(app.term_grid.tree.item("1", "values")[4], "-")
+                self.assertEqual(app.sheet.get_cell_value(1, "w2"), "-")
 
-                # Jump to week switches active week and tab
-                app._jump_to_week(3)
+                # Selecting a week from sheet updates active week
+                app._select_week_from_sheet(3)
                 self.assertEqual(app.current_week, 3)
 
-                # Focus returns to tree when class filter changes
-                with patch.object(app.tree, "focus_set") as focus_mock:
+                # Focus returns to active Excel sheet body when class filter changes
+                with patch.object(app.sheet.body_canvas, "focus_set") as focus_mock:
                     app._on_class_filter_changed()
                 focus_mock.assert_called_once()
         finally:

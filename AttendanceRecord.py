@@ -11,6 +11,7 @@ from attendance_tracker import (  # noqa: E402
     AttendanceGUI,
     CONFIG_FILENAME,
     CSV_COLUMNS,
+    ExcelSheetFrame,
     PasteRosterDialog,
     REQUIRED_CSV_COLUMNS,
     ScoreSettingsDialog,

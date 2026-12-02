@@ -29,10 +29,10 @@ def make_action_button(
     text: str,
     bg: str,
     command,
-    padx: int = 12,
-    pady: int = 5,
+    padx: int = 8,
+    pady: int = 3,
 ) -> tk.Button:
-    """Create a crisp, consistently styled colored action button."""
+    """Create a compact, consistently styled colored action button."""
     active_bg = darken_hex(bg, 0.85)
     return tk.Button(
         parent,
@@ -45,7 +45,7 @@ def make_action_button(
         bd=0,
         highlightthickness=0,
         cursor="hand2",
-        font=("Segoe UI", 10, "bold"),
+        font=("Segoe UI", 9, "bold"),
         padx=padx,
         pady=pady,
         command=command,
@@ -53,9 +53,11 @@ def make_action_button(
 
 
 def apply_app_styles(root: tk.Misc):
-    """Apply consistent ttk styling and readable table row height."""
+    """Apply consistent compact ttk styling across buttons and tables."""
     style = ttk.Style(root)
     if "clam" in style.theme_names():
         style.theme_use("clam")
-    style.configure("Treeview", rowheight=26, font=("Segoe UI", 10))
-    style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
+    style.configure("TButton", padding=(7, 3), font=("Segoe UI", 9))
+    style.configure("Compact.TButton", padding=(6, 2), font=("Segoe UI", 9))
+    style.configure("Treeview", rowheight=25, font=("Segoe UI", 9))
+    style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))

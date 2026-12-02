@@ -14,12 +14,12 @@ Copyright (c) 2026 Po Phearun. All rights reserved. See [COPYRIGHT](./COPYRIGHT)
   - Configure optional **At-Risk Warnings** (absence count limit and/or minimum attendance percentage) to flag students automatically.
   - Apply one-click presets and persist per-file rule profiles automatically in `attendance_config.json`.
 - **Flexible App & Data Workflow**:
-  - Switch seamlessly between **Weekly Roll Call** and **Term Grid (All Weeks)** views, with right-click context menus in both.
+  - **Excel-Style Sheet View (`Attendance Sheet (Excel)`)** by default with cell gridlines, color-coded cells, frozen headers, row numbers, and an optional **Full Text** toggle (`P` vs `Present`), plus a **Weekly Roll Call** tab.
   - Configurable term length (`1–52` weeks; automatically aligns with opened CSV/Excel week columns).
-  - Create blank rosters or bulk-paste student lists (`New Roster` / `Quick Paste`), open/save `.csv` and `.xlsx` files, and export printable **HTML Summary Reports** (`Export Report`).
+  - Create blank rosters or bulk-paste student lists (`New` / `Paste`), open/save `.csv` and `.xlsx` files, and export printable **HTML Summary Reports** (`Report`).
   - Add, edit, and delete students directly in the GUI, with per-student **Bonus / Adjustment (`+/-`)** points, **Notes**, and `Ctrl+Z` **Undo** history.
-  - Filter by **Class**, **At Risk Only**, or live **ID / Name** search; sort by any column; and bulk-mark unmarked students.
-  - Keyboard shortcuts: `1–9` (or Numpad `1–9`) to assign status and advance, `Left`/`Right`/`Space` to cycle status, `Delete`/`Backspace` to clear, `Ctrl+Z` to undo, `Ctrl+S` to save, `Ctrl+O` to open.
+  - Filter by **Class**, **At Risk**, or live **ID / Name** search; sort by any column; and bulk-mark unmarked students.
+  - Keyboard shortcuts: click any sheet cell directly, `1–9` (or Numpad `1–9`) to assign status and advance, `Left`/`Right`/`Space` to cycle status, `Tab`/`Shift+Tab` to move across weeks, `Delete`/`Backspace` to clear, `Ctrl+Z` to undo, `Ctrl+S` to save, `Ctrl+O` to open.
 
 ## Requirements
 
@@ -42,7 +42,8 @@ python -m pip install -r requirements.txt
 - `attendance_tracker/storage.py` — CSV and Excel loading, schema detection, and atomic saving
 - `attendance_tracker/reports.py` — Printable HTML summary report generator
 - `attendance_tracker/ui/main_window.py` — `AttendanceGUI` main desktop window, undo stack, filters, and shortcuts
-- `attendance_tracker/ui/term_grid.py` — `TermGridFrame` multi-week matrix view
+- `attendance_tracker/ui/excel_sheet.py` — `ExcelSheetFrame` Excel-style spreadsheet grid component
+- `attendance_tracker/ui/term_grid.py` — `TermGridFrame` Treeview multi-week matrix component
 - `attendance_tracker/ui/roster_dialog.py` — `PasteRosterDialog` for new rosters and quick paste import
 - `attendance_tracker/ui/score_dialog.py` — `ScoreSettingsDialog` for status weights, scales, thresholds, and week weights
 - `attendance_tracker/ui/student_dialog.py` — `StudentDialog` for student details, bonus points, and notes
